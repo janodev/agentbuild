@@ -30,7 +30,7 @@ struct AgentBuildCommand: AsyncParsableCommand {
         To create a new worktree on APFS, install the optional git-seed-worktree companion and run git seed-worktree from the seed checkout. See https://github.com/janodev/git-seed-worktree#use
         """,
         version: AgentBuild.version,
-        subcommands: [DoctorCommand.self, RunCommand.self, NativeWorkerCommand.self]
+        subcommands: [DoctorCommand.self, RunCommand.self, PerformanceTestCommand.self, NativeWorkerCommand.self]
     )
 }
 

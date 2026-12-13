@@ -11,10 +11,15 @@ tags: [development, agents, testing]
 - Preserve source changes made by the user or another agent.
 - Target macOS 27 or later, use Swift tools 6.4 and Swift 6 language mode,
   and sort imports alphabetically.
-- Use `make build`, `make release`, `make test`, and `make install`. Compilation
-  acquires the account-wide AgentLease `host:compile` resource. Keep the default
-  all logical CPU cores unless the user requests a different setting. Test
-  execution must start after compilation ownership ends.
+- Use `make build`, `make release`, `make test`, `make performance-test`,
+  `make test-xcode-slot`, and `make install`. Compilation acquires the
+  account-wide AgentLease `host:compile` resource. Keep the default all logical
+  CPU cores unless the user requests a different setting. Test execution must
+  start after compilation ownership ends: normal tests run under shared
+  `host:test`, performance tests run under exclusive `host:compile` and
+  exclusive `host:test` (after releasing the build lease), and compilation-
+  performing integration tests (`make test-xcode-slot`) must not hold shared
+  `host:test` while acquiring `host:compile`.
 - Use Apple Testing for Swift tests. Do not run SwiftFormat or SwiftLint.
 - This public package owns generic execution, adapter routing, and reusable
   libraries. Project adapters, their tests, fixtures, project names, and workflow

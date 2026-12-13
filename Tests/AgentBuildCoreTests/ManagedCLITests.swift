@@ -141,6 +141,69 @@ struct ManagedCLITests {
         owner.release()
         #expect(try fixture.available())
     }
+
+    @Test func performanceTestSubcommandUsesHostRegistryAndAcquiresExclusiveCompileAndTestLeases() async throws {
+        let fixture = try CLIFixture()
+        defer { fixture.remove() }
+        let ignoredCheckoutRegistry = fixture.directory.appendingPathComponent("ignored-checkout-leases")
+
+        let process = fixture.performanceProcess(
+            arguments: ["-c", "printf '%s' \"$AGENTLEASE_HELD_RESOURCES\""],
+            extraEnvironment: [
+                HostCompilationAdmission.homeEnvironmentKey: fixture.leaseHome.path,
+                AgentLeasePaths.homeEnvironmentKey: ignoredCheckoutRegistry.path,
+            ]
+        )
+        let output = Pipe()
+        process.standardOutput = output
+        try process.run()
+        defer { fixture.stop(process) }
+        try await cliWaitUntil { !process.isRunning }
+
+        let report = try fixture.report(output)
+        let expectedLeases = [
+            ResourceLease(resource: try ResourceName(HostCompilationAdmission.resource), mode: .exclusive),
+            ResourceLease(resource: try ResourceName(HostTestAdmission.resource), mode: .exclusive),
+        ]
+        #expect(process.terminationReason == .exit)
+        #expect(process.terminationStatus == 0)
+        #expect(report.exitCode == 0)
+        #expect(report.state == .completed)
+        #expect(report.resources == expectedLeases)
+        #expect(try fixture.record(report).resourceLeases == expectedLeases)
+        #expect(try String(contentsOfFile: report.standardOutputPath, encoding: .utf8) == "host:compile,host:test")
+        #expect(!FileManager.default.fileExists(atPath: ignoredCheckoutRegistry.path))
+    }
+
+    @Test func performanceTestSubcommandTimesOutWhenSharedTestLeaseIsHeldAndReleasesCompileLock() async throws {
+        let fixture = try CLIFixture()
+        defer { fixture.remove() }
+        let paths = try AgentLeasePaths.open(selectedRoot: fixture.leaseHome.path)
+        let testOwner = try FileLock(resource: ResourceName(HostTestAdmission.resource), mode: .shared, paths: paths)
+        #expect(try testOwner.tryAcquire())
+        defer { testOwner.release() }
+
+        let process = fixture.performanceProcess(
+            arguments: ["-c", "printf should-not-run"],
+            waitSeconds: "0.05",
+            extraEnvironment: [HostCompilationAdmission.homeEnvironmentKey: fixture.leaseHome.path]
+        )
+        let output = Pipe()
+        process.standardOutput = output
+        try process.run()
+        defer { fixture.stop(process) }
+        try await cliWaitUntil { !process.isRunning }
+
+        let report = try fixture.report(output)
+        #expect(process.terminationReason == .exit)
+        #expect(process.terminationStatus == 75)
+        #expect(report.exitCode == 75)
+        #expect(report.failure?.kind == .acquisitionTimeout)
+
+        let compileProbe = try FileLock(resource: ResourceName(HostCompilationAdmission.resource), mode: .exclusive, paths: paths)
+        defer { compileProbe.release() }
+        #expect(try compileProbe.tryAcquire())
+    }
 }
 
 private struct CLIFixture {
@@ -171,6 +234,32 @@ private struct CLIFixture {
         ] + arguments
         var environment = ProcessInfo.processInfo.environment
         environment.removeValue(forKey: ChildEnvironment.heldResourcesKey)
+        process.environment = environment
+        process.standardError = FileHandle.nullDevice
+        return process
+    }
+
+    func performanceProcess(
+        arguments: [String],
+        waitSeconds: String? = nil,
+        extraEnvironment: [String: String] = [:]
+    ) -> Process {
+        let executable = AgentBuildTestPaths.packageRoot.appendingPathComponent(".build/debug/agentbuild")
+        let process = Process()
+        process.executableURL = executable
+        var cliArguments = [
+            "performance-test", "--json",
+            "--artifacts-root", artifacts.path, "--working-directory", directory.path,
+        ]
+        if let waitSeconds {
+            cliArguments += ["--wait-seconds", waitSeconds]
+        }
+        cliArguments += ["--", "/bin/sh"] + arguments
+        process.arguments = cliArguments
+        var environment = ProcessInfo.processInfo.environment
+        environment.removeValue(forKey: ChildEnvironment.heldResourcesKey)
+        environment.removeValue(forKey: AgentLeasePaths.homeEnvironmentKey)
+        environment.merge(extraEnvironment) { _, new in new }
         process.environment = environment
         process.standardError = FileHandle.nullDevice
         return process

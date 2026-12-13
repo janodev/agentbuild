@@ -197,31 +197,48 @@ A typical native workflow has these ownership intervals:
 | Session admission | Exclusive writer for the session and its evidence |
 | Graph generation | Exclusive generated-graph ownership |
 | Native compilation | Appropriate graph/cache ownership, then exclusive `host:compile` |
-| Test execution | Retained graph/cache/result ownership; compilation ownership released |
+| Test execution | Retained graph/cache/result ownership, then shared `host:test` (compilation ownership released) |
+| Performance test execution | Retained graph/cache/result ownership, then exclusive `host:compile` and exclusive `host:test` (after build phase releases `host:compile`) |
 | Device or UI interaction | One outer device/desktop boundary through required teardown |
 | Final publication | Retained evidence ownership through native retirement and publication |
 
 Acquire resources only when needed and release them promptly after their
-protected operation and cleanup finish. Do not hold a desktop lease while
-coding, waiting for input, or running unrelated checks. Never remove another
-process's active lock or infer inactivity from metadata age. Use owner and
-kernel-lock evidence.
+protected operation and cleanup finish. Do not hold a desktop or performance
+lease while coding, waiting for input, or running unrelated checks. Never remove
+another process's active lock or infer inactivity from metadata age. Use owner
+and kernel-lock evidence.
 
-All participating projects must use the same account-wide `host:compile`
-registry. The shared default is the effective account's home plus `.agentlease`,
-not inherited `HOME` or checkout-local `AGENTLEASE_HOME`. An explicit
-`AGENTLEASE_COMPILE_HOME` must be absolute and nonempty and must have the same
-value across every participating repository. Fail acquisition rather than
-silently compiling without coordination. Avoid nesting another compilation
-owner around a managed route that already owns the gate.
+All participating projects must use the same account-wide host registry for
+`host:compile` and `host:test`. The shared default is the effective account's
+home plus `.agentlease`, not inherited `HOME` or checkout-local
+`AGENTLEASE_HOME`. An explicit `AGENTLEASE_COMPILE_HOME` must be absolute and
+nonempty and must have the same value across every participating repository.
+Fail acquisition rather than silently compiling or running performance tests
+without coordination. Avoid nesting another host owner around a managed route
+that already owns the gate.
 
 Separate build-for-testing and test-without-building when the native tool
 supports them. Release `host:compile` before test runtime, launch, or user
 interaction; keep graph, cache, and result custody for their actual remaining
-use. Generation needs graph ownership but does not automatically need a
-compilation lease. Classify phases that really compile, including auxiliary
-language or documentation builds, rather than assuming only the main build
-uses compilation resources.
+use. Use `HostTestAdmission` or `XcodePhaseRunner.run(_:testMode:...)` with
+`.standard` (shared `host:test`) for normal test execution and `.performance`
+(exclusive `host:compile` and exclusive `host:test`) for performance tests;
+migrate off the deprecated `XcodePhaseRunner.run(_:environment:label:waitSeconds:operation:)`
+overload, which leaves test phases outside `host:test` coordination. Never
+acquire `host:compile` while holding `host:test`, and never nest or upgrade
+host leases on the same registry — sorted acquisition within one `LeaseSet`
+cannot prevent deadlocks across separate nested calls, so `HostCompilationAdmission`
+and `HostTestAdmission` reject nested host admission on the same registry.
+Pass a bounded `waitSeconds` budget for performance tests when contention is
+possible: waiting on `host:test` retains `host:compile`, and BSD `flock` does
+not guarantee reader yielding or strict writer priority under continuous shared
+`host:test` traffic. Remember that these locks provide account-wide,
+cooperative isolation across participating AgentLease/AgentBuild workloads;
+unmanaged processes, other accounts, and parallelism inside the measured test
+invocation remain outside their control. Generation needs graph ownership but
+does not automatically need a compilation lease. Classify phases that really
+compile, including auxiliary language or documentation builds, rather than
+assuming only the main build uses compilation resources.
 
 # Preserve native evidence
 

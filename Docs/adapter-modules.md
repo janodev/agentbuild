@@ -17,7 +17,7 @@ collision.
 
 | Component | Ownership |
 | --- | --- |
-| `AgentBuildCore` | Generic compilation admission, native supervision and worker protocols, evidence, repository observations, result parsing, and phase splitting |
+| `AgentBuildCore` | Generic host compilation/test/performance admission, native supervision and worker protocols, evidence, repository observations, result parsing, and phase splitting |
 | `AgentBuildCLISupport` | Signal relay, current-executable resolution, and the descriptor-only native worker command |
 | `agentbuild` | Generic `run`, `doctor`, hidden `_native-worker`, and external-adapter routing |
 | `agentbuild-example` | Its project's commands, planning, resource and cache policy, reports, fixtures, tests, and workflow documentation |
@@ -54,10 +54,14 @@ Neither its library nor its executable is a public AgentBuild product.
 
 # Tests and documentation
 
-Use `make build` and `make test` for this public package. The tests build under
-`host:compile` and execute after its release. Public tests cover shared APIs,
-generic command behavior, and routing against synthetic adapter executables.
-Project fixtures and integration tests stay with the private adapter.
+Use `make build`, `make test`, `make performance-test`, and
+`make test-xcode-slot` for this public package. Tests build under
+`host:compile`, release it, and execute under shared `host:test` (`make test`),
+exclusive `host:compile` and `host:test` (`make performance-test`), or direct
+per-build compilation admission (`make test-xcode-slot`). Public tests cover
+shared APIs, generic command behavior, and routing against synthetic adapter
+executables. Project fixtures and integration tests stay with the private
+adapter.
 
 A fixture proving process or controller behavior does not establish that a real
 project build, test run, deployment, or UI workflow passed. Each adapter records

@@ -32,5 +32,15 @@ package struct CompilationFixture: Sendable {
         return try contender.tryAcquire()
     }
 
+    package func testLock(mode: LeaseMode = .exclusive) throws -> FileLock {
+        try FileLock(resource: ResourceName(HostTestAdmission.resource), mode: mode, paths: paths)
+    }
+
+    package func testAvailable(mode: LeaseMode = .exclusive) throws -> Bool {
+        let contender = try testLock(mode: mode)
+        defer { contender.release() }
+        return try contender.tryAcquire()
+    }
+
     package func remove() { try? FileManager.default.removeItem(at: directory) }
 }

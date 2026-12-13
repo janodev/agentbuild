@@ -1,0 +1,59 @@
+#!/bin/sh
+set -eu
+
+agentbuild_test_mode=standard
+agentbuild_wait_seconds=
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --performance)
+            agentbuild_test_mode=performance
+            shift
+            ;;
+        --wait-seconds)
+            if [ "$#" -lt 2 ]; then
+                printf '%s\n' 'Missing value for --wait-seconds.' >&2
+                exit 2
+            fi
+            agentbuild_wait_seconds=$2
+            shift 2
+            ;;
+        --)
+            shift
+            break
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+
+if [ "$#" -eq 0 ]; then
+    printf '%s\n' 'Usage: with-test-lease [--performance] [--wait-seconds <seconds>] [--] <command> [args...]' >&2
+    exit 2
+fi
+
+script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+# shellcheck source=Scripts/host-registry.sh
+. "$script_dir/host-registry.sh"
+agentbuild_resolve_host_registry 'running agentbuild tests'
+
+if [ "$agentbuild_test_mode" = "performance" ]; then
+    if [ -n "$agentbuild_wait_seconds" ]; then
+        exec env AGENTLEASE_HOME="$agentbuild_registry" agentlease run \
+            --resource host:compile --resource host:test \
+            --label 'Performance test agentbuild' \
+            --wait-seconds "$agentbuild_wait_seconds" -- "$@"
+    fi
+    exec env AGENTLEASE_HOME="$agentbuild_registry" agentlease run \
+        --resource host:compile --resource host:test \
+        --label 'Performance test agentbuild' -- "$@"
+fi
+
+if [ -n "$agentbuild_wait_seconds" ]; then
+    exec env AGENTLEASE_HOME="$agentbuild_registry" agentlease run \
+        --shared-resource host:test --label 'Test agentbuild' \
+        --wait-seconds "$agentbuild_wait_seconds" -- "$@"
+fi
+
+exec env AGENTLEASE_HOME="$agentbuild_registry" agentlease run \
+    --shared-resource host:test --label 'Test agentbuild' -- "$@"

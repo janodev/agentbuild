@@ -14,7 +14,7 @@ struct ManagedCommandRunnerTests {
         let input = fixture.directory.appendingPathComponent("input")
         try bytes.write(to: input)
         let literal = "$(false) space ' quote"
-        let report = try await ManagedCommandRunner().run(fixture.command(arguments: [
+        let report = try await fixture.run(fixture.command(arguments: [
             "-c", "/bin/cat \"$1\"; printf '%s\\n' \"$2\" >&2; /bin/pwd -P >&2; exit 23",
             "fixture", input.path, literal,
         ]))
@@ -39,10 +39,10 @@ struct ManagedCommandRunnerTests {
     @Test func signalAndLaunchFailureStayDistinct() async throws {
         let fixture = try ExecutionFixture()
         defer { fixture.remove() }
-        let signaled = try await ManagedCommandRunner().run(fixture.command(arguments: ["-c", "kill -TERM $$"]))
+        let signaled = try await fixture.run(fixture.command(arguments: ["-c", "kill -TERM $$"]))
         #expect(signaled.termination == RunTermination(kind: .signal, value: SIGTERM))
         #expect(signaled.exitCode == 143)
-        let missing = try await ManagedCommandRunner().run(fixture.command(executable: fixture.directory.appendingPathComponent("missing").path))
+        let missing = try await fixture.run(fixture.command(executable: fixture.directory.appendingPathComponent("missing").path))
         #expect(missing.state == .failed)
         #expect(missing.childPID == nil)
         #expect(missing.termination == nil)
@@ -59,7 +59,7 @@ struct ManagedCommandRunnerTests {
             artifactsRoot: fixture.artifacts.path, exclusiveResources: ["fixture:work"],
             leaseHome: fixture.leaseHome.path
         )
-        let report = try await ManagedCommandRunner().run(command)
+        let report = try await fixture.run(command)
         #expect(report.state == .failed)
         #expect(report.childPID == nil)
         #expect(report.failure?.kind == .spawn)
@@ -77,7 +77,7 @@ struct ManagedCommandRunnerTests {
         let marker = fixture.directory.appendingPathComponent("launched")
         let command = try fixture.command(arguments: ["-c", "touch \"$1\"", "fixture", marker.path],
                                           resources: ["fixture:alpha", "fixture:zeta"])
-        let task = Task { try await ManagedCommandRunner().run(command) }
+        let task = Task { try await fixture.run(command) }
         defer { task.cancel() }
         try await waitUntil { try !fixture.available("fixture:alpha") }
         task.cancel()
@@ -97,7 +97,7 @@ struct ManagedCommandRunnerTests {
         let owner = try fixture.lock()
         #expect(try owner.tryAcquire())
         defer { owner.release() }
-        let report = try await ManagedCommandRunner().run(fixture.command(waitSeconds: 0.05))
+        let report = try await fixture.run(fixture.command(waitSeconds: 0.05))
         #expect(report.state == .failed)
         #expect(report.childPID == nil)
         #expect(report.termination == nil)
@@ -109,7 +109,7 @@ struct ManagedCommandRunnerTests {
         let fixture = try ExecutionFixture()
         defer { fixture.remove() }
         let marker = fixture.directory.appendingPathComponent("launched")
-        let report = try await ManagedCommandRunner().run(fixture.command(
+        let report = try await fixture.run(fixture.command(
             arguments: ["-c", "touch \"$1\"", "fixture", marker.path], waitSeconds: Double.leastNonzeroMagnitude
         ))
         #expect(report.failure?.kind == .acquisitionTimeout)
@@ -126,7 +126,7 @@ struct ManagedCommandRunnerTests {
             "-c", "trap '' INT TERM; (trap '' INT TERM; exec /bin/sleep 30) & printf '%s' \"$!\" > \"$1\"; wait",
             "fixture", marker.path,
         ])
-        let task = Task { try await ManagedCommandRunner().run(command) }
+        let task = Task { try await fixture.run(command) }
         defer { task.cancel() }
         try await waitUntil { FileManager.default.fileExists(atPath: marker.path) }
         let descendant = try processID(in: marker)
@@ -145,7 +145,7 @@ struct ManagedCommandRunnerTests {
     @Test func callbackFailureDoesNotReleaseBeforeChildReaping() async throws {
         let fixture = try ExecutionFixture()
         defer { fixture.remove() }
-        let report = try await ManagedCommandRunner().run(
+        let report = try await fixture.run(
             fixture.command(executable: "/bin/sleep", arguments: ["30"]),
             onStart: { _ in throw FixtureError.injected }
         )
@@ -160,7 +160,7 @@ struct ManagedCommandRunnerTests {
         let fixture = try ExecutionFixture()
         defer { fixture.remove() }
         do {
-            _ = try await ManagedCommandRunner().run(fixture.command(arguments: ["-c", "sleep 0.05; exit 19"]), onStart: { _ in
+            _ = try await fixture.run(fixture.command(arguments: ["-c", "sleep 0.05; exit 19"]), onStart: { _ in
                 let session = try #require(FileManager.default.contentsOfDirectory(at: fixture.artifacts, includingPropertiesForKeys: nil).first)
                 let manifest = session.appendingPathComponent("manifest.json")
                 try FileManager.default.removeItem(at: manifest)
@@ -178,8 +178,8 @@ struct ManagedCommandRunnerTests {
     @Test func callbackPublicationErrorsFinalizeThisRunRatherThanTrustingAnotherReport() async throws {
         let fixture = try ExecutionFixture()
         defer { fixture.remove() }
-        let previous = try await ManagedCommandRunner().run(fixture.command(arguments: ["-c", "exit 17"]))
-        let report = try await ManagedCommandRunner().run(
+        let previous = try await fixture.run(fixture.command(arguments: ["-c", "exit 17"]))
+        let report = try await fixture.run(
             fixture.command(executable: "/bin/sleep", arguments: ["30"]),
             onStart: { _ in throw ManagedExecutionError.evidencePublication(report: previous, detail: "callback fixture") }
         )
@@ -198,7 +198,7 @@ struct ManagedCommandRunnerTests {
         let fixture = try ExecutionFixture()
         defer { fixture.remove() }
         let marker = fixture.directory.appendingPathComponent("descendant.pid")
-        let report = try await ManagedCommandRunner().run(fixture.command(arguments: [
+        let report = try await fixture.run(fixture.command(arguments: [
             "-c", "/bin/sleep 30 & printf '%s' \"$!\" > \"$1\"; exit 0", "fixture", marker.path,
         ]))
         let descendant = try processID(in: marker)
@@ -290,6 +290,18 @@ private struct ExecutionFixture: Sendable {
         try ManagedCommand(executable: executable, arguments: arguments, workingDirectory: directory.path,
                            artifactsRoot: artifacts.path, exclusiveResources: resources,
                            leaseHome: leaseHome.path, waitSeconds: waitSeconds)
+    }
+
+    func run(
+        _ command: ManagedCommand,
+        onStart: @escaping @Sendable (Int32) async throws -> Void = { _ in }
+    ) async throws -> ManagedExecutionReport {
+        // Safe only because ExecutionFixture isolates its own temporary leaseHome;
+        // outer `make test` runs under shared host:test, and nested rejection is
+        // verified separately in inheritedLeaseMarkersCannotCauseAnAccidentalNestedAcquisition.
+        var environment = ProcessInfo.processInfo.environment
+        environment.removeValue(forKey: ChildEnvironment.heldResourcesKey)
+        return try await ManagedCommandRunner().run(command, environment: environment, onStart: onStart)
     }
 
     func lock(_ resource: String = "fixture:work") throws -> FileLock {

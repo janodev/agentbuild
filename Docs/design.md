@@ -20,9 +20,10 @@ AgentLeaseCore uses a reviewed Git revision.
 
 # Command routing
 
-The built-in surface is `doctor`, explicitly leased `run`, and the hidden
-`_native-worker` protocol entry. An external adapter name selects
-`agentbuild-<name>`. Resolution first considers the explicit absolute
+The built-in surface is `doctor`, explicitly leased `run`, host-isolated
+`performance-test`, and the hidden `_native-worker` protocol entry. An external
+adapter name selects `agentbuild-<name>`. Resolution first considers the
+explicit absolute
 `AGENTBUILD_ADAPTER_<UPPERNAME>_EXECUTABLE` override, then a sibling of the
 current executable resolved through dyld and `realpath`. It does not search
 `PATH`, build missing adapters, load plugins, or acquire resource leases.
@@ -44,12 +45,25 @@ publishing project policy in the shared executable.
 # Compilation and installation
 
 Repository Make routes compile under exclusive AgentLease `host:compile`, using
-all logical CPU cores by default. Tests build under that gate and execute after
-its release. The shared registry defaults to the effective account's home plus
-`.agentlease`; inherited `HOME` and checkout `AGENTLEASE_HOME` do not select it.
-An explicit `AGENTLEASE_COMPILE_HOME` must be absolute and nonempty, and all
-participating repositories must use the same registry. Acquisition failure
-must not fall back to an uncoordinated build or another registry.
+all logical CPU cores by default. Standard tests (`make test`) build under
+`host:compile`, release it, and execute under shared `host:test` so normal
+tests can overlap with each other and with compilation while remaining mutually
+exclusive with any acquired performance-test lease. Performance tests
+(`make performance-test`) compile first under `host:compile`, release
+compilation admission, and then run under exclusive `host:compile` and
+exclusive `host:test` so participating compilers and test suites cannot run
+during measurement. Integration tests that perform real host compilations
+(`make test-xcode-slot`) stay outside the shared `host:test` wrapper and acquire
+per-phase compilation admission directly; a shared `host:test` owner must never
+synchronously acquire `host:compile` on the same registry. The shared registry
+defaults to the effective account's home plus `.agentlease`; inherited `HOME`
+and checkout `AGENTLEASE_HOME` do not select it. An explicit
+`AGENTLEASE_COMPILE_HOME` must be absolute and nonempty, and all participating
+repositories must use the same registry. Acquisition failure must not fall back
+to an uncoordinated build or another registry. This isolation is account-wide
+and cooperative across participating AgentLease/AgentBuild workloads; it does
+not isolate against unmanaged processes, other accounts, or parallelism inside
+the measured test invocation.
 
 Installation atomically replaces a copied release executable. It does not
 create a command symlink into `.build`. The generic executable and every
@@ -77,10 +91,15 @@ building, or launching. Observations must identify their unowned and sequential
 nature; they are not proof that future execution will use identical inputs.
 
 Execution establishes writer, generated-graph, and compatible-cache ownership
-before compilation admission, retaining each for its actual use. Logical test
-routes separate build-for-testing from test-without-building so `host:compile`
-ends before test execution. Device and UI workflows use one outer device or
-desktop coordination boundary spanning their required preparation and teardown.
+before host admission, retaining each for its actual use. Logical test routes
+separate build-for-testing from test-without-building so `host:compile` ends
+before test execution; normal tests then acquire shared `host:test`, while
+performance tests acquire exclusive `host:compile` and exclusive `host:test`
+after releasing the build lease. Nested host admission on the same registry
+(whether same-process or via inherited `AGENTLEASE_HELD_RESOURCES`) is rejected
+so a shared `host:test` holder cannot invert lock order by acquiring
+`host:compile`. Device and UI workflows use one outer device or desktop
+coordination boundary spanning their required preparation and teardown.
 Adapters define cache/session retention and never infer an inactive lock from
 metadata age.
 

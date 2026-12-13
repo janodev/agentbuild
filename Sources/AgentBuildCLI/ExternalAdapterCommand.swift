@@ -12,7 +12,7 @@ struct AdapterDispatchError: Error {
 enum ExternalAdapterCommand {
     static func dispatchIfRequested(_ arguments: [String]) throws {
         guard let name = arguments.first, !name.hasPrefix("-"),
-              !["doctor", "run", "help", "_native-worker"].contains(name) else { return }
+              !["doctor", "run", "performance-test", "help", "_native-worker"].contains(name) else { return }
         guard name.range(of: #"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"#, options: .regularExpression) != nil else {
             throw AdapterDispatchError(message: "Invalid adapter name. Use lowercase letters, digits, and single hyphens.", exitCode: 64)
         }

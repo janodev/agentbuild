@@ -96,14 +96,18 @@ Use the coordinator's account-wide registry settings for both lease calls.
 The child environment controls the tools and settings visible to Xcode.
 
 For test routes, keep both `build-for-testing` and `test-without-building`
-inside the slot operation. Use the adapter's existing phase runner to acquire
-compilation admission for the first phase. The slot lease and directory
+inside the slot operation. Use `XcodePhaseRunner.run(_:testMode:...)` (or
+`HostCompilationAdmission` followed by `HostTestAdmission`) so compilation
+acquires `host:compile` for the first phase, releases it, and then test
+execution acquires shared `host:test` (`.standard`) or exclusive `host:compile`
+and `host:test` (`.performance`). The slot lease and directory
 descriptor are borrowed through the end of the operation. Pass the slot lease
-descriptors to supervised children and await retirement. Use the same account
-registry for every participant accessing a pool. Let `withPreparedSlot` acquire
-the slot resource once, before compilation admission. Cleanup must take that
-same resource exclusively before removing the slot. Two callers selecting the same
-slot wait for exclusive ownership, subject to `waitSeconds`.
+descriptors alongside each phase's host lease descriptors to supervised
+children and await retirement. Use the same account registry for every
+participant accessing a pool. Let `withPreparedSlot` acquire the slot resource
+once, before host admission. Cleanup must take that same resource exclusively
+before removing the slot. Two callers selecting the same slot wait for
+exclusive ownership, subject to `waitSeconds`.
 
 ## Input and output policy
 
@@ -148,9 +152,10 @@ slot wait for exclusive ownership, subject to `waitSeconds`.
 
 ## Verify the shared mechanism
 
-Run `AGENTBUILD_TEST_XCODE_SLOT=1 make test TEST_FILTER=WarmBuildSlotTests` to
-exercise the mirror and four real macOS Xcode builds. The fixture switches to
-a second source tree with identical inputs, makes a same-size edit with the
-original source timestamp, then switches back. It
+Run `make test-xcode-slot` to exercise the mirror and four real macOS Xcode
+builds. This dedicated route runs outside the shared `host:test` wrapper
+because each build inside the test acquires per-phase `host:compile` admission.
+The fixture switches to a second source tree with identical inputs, makes a
+same-size edit with the original source timestamp, then switches back. It
 checks that the identical build skips Swift compilation and executes each
 built product to verify which source it contains.

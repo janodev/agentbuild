@@ -10,10 +10,16 @@ tags: [agentlease, subprocess, execution, evidence, testing]
 
 ```sh
 agentbuild run --resource example:work --json -- /usr/bin/printf '%s\n' 'literal value'
+agentbuild performance-test --wait-seconds 60 --json -- /usr/bin/printf '%s\n' 'benchmark'
 ```
 
 `--resource` requests exclusive ownership; repeatable `--shared-resource`
 permits shared ownership. AgentLease validates and sorts the complete set.
+`agentbuild performance-test` uses the same execution, signal, cancellation,
+and evidence contract while automatically acquiring exclusive `host:compile`
+and exclusive `host:test` in the account-wide host registry
+(`AGENTLEASE_COMPILE_HOME` or the effective account's `~/.agentlease`, unless
+`--lease-home` overrides it).
 The executable and all configured paths must be absolute. Arguments contain
 no implicit shell expansion, including later `--` arguments. Stdin is closed
 through `/dev/null`; this route is noninteractive.
@@ -113,7 +119,9 @@ shared underlying implementation.
 
 The next project route must own the generated graph and compatible cache
 before acquiring `host:compile`, release compilation admission before tests
-or UI work, and retain authoritative native status and project provenance.
+or UI work, acquire shared `host:test` for normal tests (or exclusive
+`host:compile` and `host:test` for performance tests after releasing the build
+lease), and retain authoritative native status and project provenance.
 This layer does not implement a project adapter's cache retention or prune its sessions.
 Generic raw logs currently have no automatic retirement; project/session
 retention must be defined before routine production adoption.

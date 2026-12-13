@@ -23,7 +23,7 @@ How AgentBuild helps:
 
 - **AgentBuild** (this repo): coordinates builds and tests, shares warm build slots across worktrees, and records native logs and results.
 - [AgentLease](https://github.com/janodev/agentlease): coordinates shared resources with kernel locks (`host:compile`, caches, artifacts).
-- [SimLease](https://github.com/janodev/simlease): creates disposable iOS simulators, cleans them up afterward, and queues macOS UI automation.
+- [SimLease](https://github.com/janodev/simlease): leases reusable iOS simulators for faster runs (with optional disposable create/destroy for clean state) and queues macOS UI automation.
 - [SimSlim](https://github.com/janodev/simslim): disables unneeded Simulator background services to reduce memory use.
 - **git-seed-worktree** creates a new Git worktree that can share tracked file data with an existing checkout on APFS. [Installation instructions](https://github.com/janodev/git-seed-worktree#use)
 
@@ -70,9 +70,10 @@ project commands to independently installed sibling executables via POSIX
 `exec`:
 
 ```text
-agentbuild doctor                    → check local toolchain availability
-agentbuild run --resource ... -- ... → run a leased command and save raw logs + manifest
-agentbuild example <args>            → exec agentbuild-example <args>
+agentbuild doctor                                     → check local toolchain availability
+agentbuild run --resource ... -- ...                  → run a leased command and save raw logs + manifest
+agentbuild performance-test [--wait-seconds N] -- ... → hold exclusive host:compile + host:test for benchmarks
+agentbuild example <args>                             → exec agentbuild-example <args>
 ```
 
 Routing drops the adapter name and replaces the `agentbuild` process directly,
@@ -127,6 +128,17 @@ agentbuild run \
   -- /usr/bin/printf '%s\n' 'hello'
 ```
 
+Run a benchmark or performance-test command exclusively against participating
+compilers and normal tests (acquiring exclusive `host:compile` and `host:test`
+in the account-wide host registry):
+
+```sh
+agentbuild performance-test \
+  --wait-seconds 60 \
+  --json \
+  -- /path/to/benchmark-binary --iterations 100
+```
+
 Arguments after `--` remain literal with no implicit shell expansion; invoke a
 shell explicitly when needed. Use `--working-directory`, `--artifacts-root`,
 `--lease-home`, and `--wait-seconds` to configure execution.
@@ -156,19 +168,27 @@ make build
 make release
 make test
 make test TEST_FILTER=ManagedCLITests
+make performance-test TEST_FILTER=HostTestAdmissionTests WAIT_SECONDS=60
 ```
 
 `SWIFT_JOBS` defaults to all logical CPU cores. Compilation acquires the
 account-wide AgentLease `host:compile` resource and releases it before tests
-start. The shared registry defaults to the effective account's `~/.agentlease`
-(or an explicit shared `AGENTLEASE_COMPILE_HOME`).
+start; normal tests then run under shared `host:test` so concurrent standard
+tests and compiles can overlap while remaining mutually exclusive with an
+acquired performance-test lease (`HostTestAdmission` `.performance` or
+`Scripts/with-test-lease --performance`, which holds exclusive `host:compile`
+and exclusive `host:test` cooperatively across participating workloads). The
+shared registry defaults to the effective account's `~/.agentlease` (or an
+explicit shared `AGENTLEASE_COMPILE_HOME`). Pass `WAIT_SECONDS` to bound test
+lease acquisition waits.
 
 To test `WarmBuildSlot` against four real macOS Xcode builds (verifying that
 switching worktrees with identical inputs skips Swift compilation and that
-same-size edits trigger a rebuild):
+same-size edits trigger a rebuild), use the dedicated route so per-build
+compilation admission does not nest under `host:test`:
 
 ```sh
-AGENTBUILD_TEST_XCODE_SLOT=1 make test TEST_FILTER=WarmBuildSlotTests
+make test-xcode-slot
 ```
 
 ## Documentation

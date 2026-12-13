@@ -9,16 +9,38 @@ public enum XcodePlanError: Error, Equatable, Sendable {
     case unsupportedArgument(String)
 }
 
+public enum XcodePhaseKind: String, Codable, Equatable, Sendable {
+    case compilation
+    case testExecution
+}
+
 public struct XcodeExecutionPhase: Equatable, Sendable {
     public let arguments: [String]
-    public let requiresCompilation: Bool
+    public let kind: XcodePhaseKind
+
+    public var requiresCompilation: Bool {
+        kind == .compilation
+    }
+
+    public var executesTests: Bool {
+        kind == .testExecution
+    }
 
     public var compilationResource: String? {
         requiresCompilation ? HostCompilationAdmission.resource : nil
     }
 
+    public func hostResources(testMode: HostTestMode) throws -> ResourceSet {
+        switch kind {
+        case .compilation:
+            try ResourceSet([HostCompilationAdmission.resource])
+        case .testExecution:
+            try HostTestAdmission.resourceSet(for: testMode)
+        }
+    }
+
     public static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.requiresCompilation == rhs.requiresCompilation && exactArgumentsEqual(lhs.arguments, rhs.arguments)
+        lhs.kind == rhs.kind && exactArgumentsEqual(lhs.arguments, rhs.arguments)
     }
 }
 
@@ -85,12 +107,12 @@ public struct XcodeExecutionPlan: Equatable, Sendable {
             var execute = arguments
             execute[position] = "test-without-building"
             phases = [
-                XcodeExecutionPhase(arguments: build, requiresCompilation: true),
-                XcodeExecutionPhase(arguments: execute, requiresCompilation: false),
+                XcodeExecutionPhase(arguments: build, kind: .compilation),
+                XcodeExecutionPhase(arguments: execute, kind: .testExecution),
             ]
         } else {
-            phases = [XcodeExecutionPhase(arguments: arguments,
-                                          requiresCompilation: arguments[position] != "test-without-building")]
+            let kind: XcodePhaseKind = arguments[position] == "test-without-building" ? .testExecution : .compilation
+            phases = [XcodeExecutionPhase(arguments: arguments, kind: kind)]
         }
     }
 }
@@ -108,12 +130,54 @@ public struct XcodePhaseOutcome: Equatable, Sendable {
     }
 }
 
+/// Borrowed host lease held for one physical Xcode phase.
+public enum HostPhaseLease: Sendable {
+    case compilation(CompilationLease)
+    case test(HostTestLease)
+
+    public var runID: String {
+        switch self {
+        case .compilation(let lease): lease.runID
+        case .test(let lease): lease.runID
+        }
+    }
+
+    public var registryRoot: String {
+        switch self {
+        case .compilation(let lease): lease.registryRoot
+        case .test(let lease): lease.registryRoot
+        }
+    }
+
+    public var metadataWriteIssues: [MetadataWriteIssue] {
+        switch self {
+        case .compilation(let lease): lease.metadataWriteIssues
+        case .test(let lease): lease.metadataWriteIssues
+        }
+    }
+
+    public func inheritedDescriptors() throws -> [Int32] {
+        switch self {
+        case .compilation(let lease): try lease.inheritedDescriptors()
+        case .test(let lease): try lease.inheritedDescriptors()
+        }
+    }
+
+    public func inheritedLeaseDescriptors() throws -> [InheritedLeaseDescriptor] {
+        switch self {
+        case .compilation(let lease): try lease.inheritedLeaseDescriptors()
+        case .test(let lease): try lease.inheritedLeaseDescriptors()
+        }
+    }
+}
+
 /// Executes sequentially beneath the caller's graph/cache ownership. Each
 /// operation must await child reaping before returning its native termination.
 /// Project artifact custody and authority remain the caller's responsibility.
 public struct XcodePhaseRunner: Sendable {
     public init() {}
 
+    @available(*, deprecated, message: "Use run(_:testMode:environment:compilationLabel:testLabel:waitSeconds:operation:) so test phases participate in host:test admission.")
     public func run(
         _ plan: XcodeExecutionPlan,
         environment: [String: String] = ProcessInfo.processInfo.environment,
@@ -121,19 +185,56 @@ public struct XcodePhaseRunner: Sendable {
         waitSeconds: Double? = nil,
         operation: @Sendable (XcodeExecutionPhase, CompilationLease?) async throws -> RunTermination
     ) async throws -> [XcodePhaseOutcome] {
-        var outcomes: [XcodePhaseOutcome] = []
-        for phase in plan.phases {
-            try Task.checkCancellation()
-            let termination: RunTermination
-            if phase.requiresCompilation {
-                termination = try await HostCompilationAdmission().withLease(
+        try await executePhases(plan) { phase in
+            switch phase.kind {
+            case .compilation:
+                try await HostCompilationAdmission().withLease(
                     environment: environment, label: label, waitSeconds: waitSeconds
                 ) { lease in
                     try await operation(phase, lease)
                 }
-            } else {
-                termination = try await operation(phase, nil)
+            case .testExecution:
+                try await operation(phase, nil)
             }
+        }
+    }
+
+    public func run(
+        _ plan: XcodeExecutionPlan,
+        testMode: HostTestMode,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        compilationLabel: String = "agentbuild Xcode compilation",
+        testLabel: String? = nil,
+        waitSeconds: Double? = nil,
+        operation: @Sendable (XcodeExecutionPhase, HostPhaseLease) async throws -> RunTermination
+    ) async throws -> [XcodePhaseOutcome] {
+        let resolvedTestLabel = testLabel ?? HostTestAdmission.defaultLabel(for: testMode)
+        return try await executePhases(plan) { phase in
+            switch phase.kind {
+            case .compilation:
+                try await HostCompilationAdmission().withLease(
+                    environment: environment, label: compilationLabel, waitSeconds: waitSeconds
+                ) { lease in
+                    try await operation(phase, .compilation(lease))
+                }
+            case .testExecution:
+                try await HostTestAdmission().withLease(
+                    mode: testMode, environment: environment, label: resolvedTestLabel, waitSeconds: waitSeconds
+                ) { lease in
+                    try await operation(phase, .test(lease))
+                }
+            }
+        }
+    }
+
+    private func executePhases(
+        _ plan: XcodeExecutionPlan,
+        runPhase: @Sendable (XcodeExecutionPhase) async throws -> RunTermination
+    ) async throws -> [XcodePhaseOutcome] {
+        var outcomes: [XcodePhaseOutcome] = []
+        for phase in plan.phases {
+            try Task.checkCancellation()
+            let termination = try await runPhase(phase)
             let outcome = XcodePhaseOutcome(phase: phase, termination: termination)
             outcomes.append(outcome)
             if outcome.exitCode != 0 { break }

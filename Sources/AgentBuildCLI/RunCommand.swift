@@ -62,14 +62,24 @@ struct RunCommand: AsyncParsableCommand {
         } catch {
             throw ValidationError(String(describing: error))
         }
+        try await ManagedCommandCLIExecutor.run(request, json: json)
+    }
+}
 
+enum ManagedCommandCLIExecutor {
+    private enum ExecutionEvent: Sendable {
+        case completed(Result<ManagedExecutionReport, any Error>)
+        case signal(Int32?)
+    }
+
+    static func run(_ request: ManagedCommand, json: Bool) async throws {
         let relay = try SignalRelay()
         defer { relay.restore() }
         let environment = ProcessInfo.processInfo.environment
         let outcome = await execute(request, environment: environment, relay: relay)
         do {
             let report = try outcome.get()
-            try printReport(report)
+            try printReport(report, json: json)
             // A signal arriving after native completion/publication must not
             // rewrite the finalized manifest's observed result.
             let status = report.exitCode
@@ -77,7 +87,7 @@ struct RunCommand: AsyncParsableCommand {
         } catch let error as ManagedExecutionError {
             if case .evidencePublication(let report, let detail) = error {
                 // Publication failure does not erase an already observed native result.
-                try printReport(report)
+                try printReport(report, json: json)
                 writeError("Evidence publication failed: \(detail)")
                 let nativeStatus = report.exitCode
                 let status = nativeStatus == 0 ? 70 : nativeStatus
@@ -93,12 +103,7 @@ struct RunCommand: AsyncParsableCommand {
         }
     }
 
-    private enum ExecutionEvent: Sendable {
-        case completed(Result<ManagedExecutionReport, any Error>)
-        case signal(Int32?)
-    }
-
-    private func execute(
+    private static func execute(
         _ request: ManagedCommand,
         environment: [String: String],
         relay: SignalRelay
@@ -130,7 +135,7 @@ struct RunCommand: AsyncParsableCommand {
         }
     }
 
-    private func printReport(_ report: ManagedExecutionReport) throws {
+    private static func printReport(_ report: ManagedExecutionReport, json: Bool) throws {
         if json {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -145,7 +150,7 @@ struct RunCommand: AsyncParsableCommand {
         }
     }
 
-    private func writeError(_ message: String) {
+    private static func writeError(_ message: String) {
         FileHandle.standardError.write(Data((message + "\n").utf8))
     }
 }
