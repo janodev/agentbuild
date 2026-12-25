@@ -45,16 +45,6 @@ public final class ResultMutationWatch {
     package let descriptor: Int32
     private var failure: ResultBundleFailure?
     private var labels: [UInt: String] = [:]
-    private var retainedNodes: [RetainedResultNode] = []
-    private var allowsRootSQLitePreparation = false
-
-    /// Only retained trees opt in. Other users keep strict vnode admission.
-    fileprivate func admitAccessTimeNotifications(
-        nodes: [RetainedResultNode], allowsRootSQLitePreparation: Bool
-    ) {
-        retainedNodes = nodes
-        self.allowsRootSQLitePreparation = allowsRootSQLitePreparation
-    }
 
     public init() throws {
         let queue = kqueue()
@@ -93,20 +83,6 @@ public final class ResultMutationWatch {
                 throw failure
             }
             guard count > 0 else { return }
-            if event.flags & UInt16(EV_ERROR) == 0, event.fflags == UInt32(NOTE_ATTRIB),
-               retainedNodes.contains(where: { UInt($0.descriptor) == event.ident && $0.identity.regular }) {
-                do {
-                    // Darwin access-time-only setattrlist emits NOTE_ATTRIB
-                    // without changing ctime. Freeze every other identity field
-                    // and every pinned name; restored chmod still changes ctime.
-                    try ResultBundleTree.validateBindings(retainedNodes,
-                        allowsRootSQLitePreparation: allowsRootSQLitePreparation)
-                } catch let failure as ResultBundleFailure {
-                    self.failure = failure
-                    throw failure
-                }
-                continue
-            }
             let failure = ResultBundleFailure(operation: "result artifact mutated", code: ESTALE,
                 detail: "vnode event \(event.fflags) on \(labels[event.ident] ?? "descriptor \(event.ident)")")
             self.failure = failure
@@ -117,7 +93,8 @@ public final class ResultMutationWatch {
 
 struct RetainedResultNode {
     let path: String
-    let descriptor: Int32
+    /// Nil for files. Tests leave several files each, too many to keep open.
+    let directory: Int32?
     let parent: Int32
     let name: String
     let identity: ResultNodeIdentity
@@ -137,12 +114,19 @@ public struct ResultTreeRecord: Codable, Equatable, Sendable {
 
 /// A deliberately bounded ordinary-test bundle. Refusing an oversized tree is
 /// an evidence failure, never permission to publish unchecked content.
+///
+/// Directories stay open and watched. A file is reopened through its directory
+/// and compared with its first identity and digest. The identity includes the
+/// change time, which no file API can set, so restored bytes, permissions, or
+/// dates still count as a mutation. Reading a file changes none of it.
 public final class ResultBundleTree {
-    public static let maximumEntries = 4_096
+    /// Xcode writes about five entries per test.
+    public static let maximumEntries = 250_000
+    public static let maximumDirectories = 4_096
     public static let maximumBytes: Int64 = 1_024 * 1_024 * 1_024
     // Index preparation retains the original tree while sealing the final one.
     // This is capacity, not a reservation against unrelated descriptor users.
-    public static let minimumDescriptorLimit: rlim_t = rlim_t(2 * maximumEntries + 256)
+    public static let minimumDescriptorLimit: rlim_t = rlim_t(2 * maximumDirectories + 256)
     private static let descriptorLimitLock = NSLock()
     public let root: Int32
     public let watch: ResultMutationWatch
@@ -216,41 +200,60 @@ public final class ResultBundleTree {
                                                      detail: requiredRootFile)
                 }
             }
-            watch.admitAccessTimeNotifications(nodes: nodes, allowsRootSQLitePreparation: allowsRootSQLitePreparation)
             try watch.check()
             let digest = try Self.digest(nodes)
-            self.root = nodes[0].descriptor
+            // The root is the first node, and always a directory.
+            self.root = nodes[0].directory!
             self.watch = watch
             self.nodes = nodes
             self.byteCount = byteCount
             self.allowsRootSQLitePreparation = allowsRootSQLitePreparation
             commitment = digest
         } catch {
-            for node in nodes.reversed() { _ = Darwin.close(node.descriptor) }
+            for case let directory? in nodes.reversed().map(\.directory) { _ = Darwin.close(directory) }
             throw error
         }
     }
 
-    deinit { for node in nodes.reversed() { _ = Darwin.close(node.descriptor) } }
+    deinit { for case let directory? in nodes.reversed().map(\.directory) { _ = Darwin.close(directory) } }
 
-    public func revalidate() throws {
+    /// Compares every identity without reading content.
+    public func validateUnchanged() throws {
         try watch.check()
         try Self.validateBindings(nodes, allowsRootSQLitePreparation: allowsRootSQLitePreparation)
-        for node in nodes {
-            if let digest = node.sha256,
-               try Self.hashFile(node.descriptor, identity: node.identity) != digest {
-                throw ResultBundleFailure(operation: "result content changed", code: ESTALE, detail: node.path)
-            }
-        }
         try watch.check()
     }
 
-    fileprivate static func validateBindings(
+    public func revalidate() throws {
+        try validateUnchanged()
+        for node in nodes {
+            guard let digest = node.sha256 else { continue }
+            let current = try Self.withFile(node) { try Self.hashFile($0, identity: node.identity) }
+            guard current == digest else {
+                throw ResultBundleFailure(operation: "result content changed", code: ESTALE, detail: node.path)
+            }
+        }
+        // Files have no watch, so catch one that changed after it was read above.
+        try validateUnchanged()
+    }
+
+    /// Opens a retained file again. Fails unless it is still the same, unchanged file.
+    private static func withFile<Value>(_ node: RetainedResultNode, _ body: (Int32) throws -> Value) throws -> Value {
+        let descriptor = openat(node.parent, node.name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+        guard descriptor >= 0 else { throw resultFailure("reopen result entry", detail: node.path) }
+        defer { _ = Darwin.close(descriptor) }
+        guard try resultDescriptorIdentity(descriptor) == node.identity else {
+            throw ResultBundleFailure(operation: "result entry changed", code: ESTALE, detail: node.path)
+        }
+        return try body(descriptor)
+    }
+
+    private static func validateBindings(
         _ nodes: [RetainedResultNode], allowsRootSQLitePreparation: Bool
     ) throws {
         for node in nodes {
-            let status = try resultDescriptorIdentity(node.descriptor)
             let entry = try resultEntryIdentity(node.parent, node.name)
+            let status = try node.directory.map(resultDescriptorIdentity) ?? entry
             let unchanged = node.path == "." && allowsRootSQLitePreparation
                 ? node.identity.sameDirectoryBinding(status) && node.identity.sameDirectoryBinding(entry)
                 : status == node.identity && entry == node.identity
@@ -290,15 +293,18 @@ public final class ResultBundleTree {
               node.identity.regular, node.identity.size <= maximumBytes else {
             throw ResultBundleFailure(operation: "invalid retained result file", code: EINVAL, detail: relativePath)
         }
-        var data = Data(count: Int(node.identity.size))
-        var offset = 0
-        while offset < data.count {
-            let count = data.withUnsafeMutableBytes {
-                pread(node.descriptor, $0.baseAddress!.advanced(by: offset), $0.count - offset, off_t(offset))
+        let data = try Self.withFile(node) { descriptor in
+            var data = Data(count: Int(node.identity.size))
+            var offset = 0
+            while offset < data.count {
+                let count = data.withUnsafeMutableBytes {
+                    pread(descriptor, $0.baseAddress!.advanced(by: offset), $0.count - offset, off_t(offset))
+                }
+                if count < 0 && errno == EINTR { continue }
+                guard count > 0 else { throw resultFailure("read retained result file", code: count < 0 ? errno : EIO) }
+                offset += count
             }
-            if count < 0 && errno == EINTR { continue }
-            guard count > 0 else { throw resultFailure("read retained result file", code: count < 0 ? errno : EIO) }
-            offset += count
+            return data
         }
         guard CanonicalJSONDigest.digest(data) == node.sha256 else {
             throw ResultBundleFailure(operation: "retained result file changed", code: ESTALE)
@@ -322,13 +328,18 @@ public final class ResultBundleTree {
               !entry.regular || requiredFilePermissions == nil || privateMode == requiredFilePermissions else {
             throw ResultBundleFailure(operation: "unsafe result entry", code: EINVAL, detail: relative)
         }
+        guard !entry.directory || nodes.count(where: { $0.directory != nil }) < maximumDirectories else {
+            throw ResultBundleFailure(operation: "result tree directory limit", code: EFBIG)
+        }
         let descriptor = openat(parent, name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC | (entry.directory ? O_DIRECTORY : 0))
         guard descriptor >= 0 else { throw resultFailure("open result entry", detail: relative) }
-        var transferred = false
-        defer { if !transferred { _ = Darwin.close(descriptor) } }
+        var isRetained = false
+        defer { if !isRetained { _ = Darwin.close(descriptor) } }
         let identity = try resultDescriptorIdentity(descriptor)
         guard identity == entry else { throw ResultBundleFailure(operation: "result admission changed", code: ESTALE) }
-        try watch.arm(descriptor, writes: !(relative == "." && allowsRootSQLitePreparation), label: relative)
+        if identity.directory {
+            try watch.arm(descriptor, writes: !(relative == "." && allowsRootSQLitePreparation), label: relative)
+        }
         let hash: String?
         if identity.regular {
             let sum = byteCount.addingReportingOverflow(identity.size)
@@ -338,9 +349,9 @@ public final class ResultBundleTree {
             byteCount = sum.partialValue
             hash = try hashFile(descriptor, identity: identity)
         } else { hash = nil }
-        nodes.append(RetainedResultNode(path: relative, descriptor: descriptor, parent: parent,
+        nodes.append(RetainedResultNode(path: relative, directory: identity.directory ? descriptor : nil, parent: parent,
                                         name: name, identity: identity, sha256: hash))
-        transferred = true
+        isRetained = identity.directory
         if identity.directory {
             for child in try directoryNames(descriptor, maximumEntries: maximumEntries) {
                 try admit(parent: descriptor, name: child, relative: relative == "." ? child : relative + "/" + child,
