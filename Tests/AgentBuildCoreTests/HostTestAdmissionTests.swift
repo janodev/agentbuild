@@ -33,6 +33,37 @@ struct HostTestAdmissionTests {
         #expect(performance.leases.map(\.mode) == [.exclusive, .exclusive])
     }
 
+    @Test func admissionFollowsThePolicyOfItsRegistry() async throws {
+        let fixture = try CompilationFixture()
+        defer { fixture.remove() }
+        let policy = fixture.registry.appendingPathComponent(LeasePolicy.fileName)
+        try Data(#"{"compile": {"exclusive": ["host:compile"], "shared": ["slot"]}, "test": {"exclusive": ["turn"]}}"#.utf8)
+            .write(to: policy)
+        try await HostCompilationAdmission().withLease(environment: fixture.environment) { lease in
+            let resources = try lease.inheritedLeaseDescriptors().map(\.resource)
+            #expect(resources == ["host:compile", "slot"])
+        }
+        try await HostTestAdmission().withLease(environment: fixture.environment) { lease in
+            #expect(lease.leases.map(\.resource.value) == ["turn"])
+            let descriptors = try lease.inheritedDescriptors()
+            #expect(descriptors.count == 1)
+        }
+        // Whoever holds a resource of the policy is inside a host lease.
+        var nested = fixture.environment
+        nested[AgentLeasePaths.homeEnvironmentKey] = fixture.registry.path
+        nested[ChildEnvironment.heldResourcesKey] = "turn"
+        await #expect(throws: HostAdmissionError.nestedAdmission) {
+            try await HostCompilationAdmission().withLease(environment: nested) { _ in }
+        }
+
+        try Data("{".utf8).write(to: policy)
+        await #expect(throws: AgentLeaseFailure.self) {
+            try await HostTestAdmission().withLease(environment: fixture.environment) { _ in
+                Issue.record("ran without knowing its leases")
+            }
+        }
+    }
+
     @Test(arguments: ["", "bad\0label", String(repeating: "a", count: 257)])
     func invalidLabelsAreRejectedBeforeRegistryAccess(_ label: String) async throws {
         let fixture = try CompilationFixture()

@@ -4,7 +4,10 @@ import Foundation
 /// Account-wide compilation admission is independent of the checkout registry.
 public struct HostCompilationAdmission: Sendable {
     public static let homeEnvironmentKey = "AGENTLEASE_COMPILE_HOME"
+    /// What compilation takes unless the lease policy of the registry says otherwise.
     public static let resource = "host:compile"
+    /// The kind of work in the lease policy.
+    static let kind = "compile"
 
     public init() {}
 
@@ -24,9 +27,8 @@ public struct HostCompilationAdmission: Sendable {
         onContention: @Sendable (BoundedMetadataRead) -> Void = { _ in },
         operation: @Sendable (CompilationLease) async throws -> Result
     ) async throws -> Result {
-        let resources = try ResourceSet([Self.resource])
         return try await HostAdmissionCore.withLease(
-            resources: resources,
+            kind: Self.kind,
             environment: environment,
             label: label,
             waitSeconds: waitSeconds,
@@ -40,11 +42,13 @@ public struct HostCompilationAdmission: Sendable {
 /// A borrowed capability valid only inside HostCompilationAdmission.withLease.
 /// No unlock API escapes; scope exit closes references, never LOCK_UN.
 public final class CompilationLease: Sendable {
+    private let expectedDescriptorCount: Int
     private let ownership: LeaseSet
     private let paths: AgentLeasePaths
     public let runID: String
 
     fileprivate init(ownership: LeaseSet, paths: AgentLeasePaths, runID: String) {
+        expectedDescriptorCount = ownership.leases.count
         self.ownership = ownership
         self.paths = paths
         self.runID = runID
@@ -55,13 +59,13 @@ public final class CompilationLease: Sendable {
 
     public func inheritedDescriptors() throws -> [Int32] {
         let descriptors = ownership.inheritedDescriptors
-        guard descriptors.count == 1 else { throw HostAdmissionError.expiredLease }
+        guard descriptors.count == expectedDescriptorCount else { throw HostAdmissionError.expiredLease }
         return descriptors
     }
 
     public func inheritedLeaseDescriptors() throws -> [InheritedLeaseDescriptor] {
         let descriptors = ownership.inheritedLeaseDescriptors
-        guard descriptors.count == 1 else { throw HostAdmissionError.expiredLease }
+        guard descriptors.count == expectedDescriptorCount else { throw HostAdmissionError.expiredLease }
         return descriptors
     }
 }

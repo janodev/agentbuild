@@ -34,9 +34,9 @@ agentbuild_resolve_host_registry 'compiling agentbuild'
 
 if [ -n "$agentbuild_wait_seconds" ]; then
     exec env AGENTLEASE_HOME="$agentbuild_registry" agentlease run \
-        --resource host:compile --label 'Compile agentbuild' \
+        --kind compile --label 'Compile agentbuild' \
         --wait-seconds "$agentbuild_wait_seconds" -- "$@"
 fi
 
 exec env AGENTLEASE_HOME="$agentbuild_registry" agentlease run \
-    --resource host:compile --label 'Compile agentbuild' -- "$@"
+    --kind compile --label 'Compile agentbuild' -- "$@"

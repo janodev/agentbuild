@@ -25,6 +25,7 @@ How AgentBuild helps:
 - [AgentLease](https://github.com/janodev/agentlease): coordinates shared resources with kernel locks (`host:compile`, caches, artifacts).
 - [SimLease](https://github.com/janodev/simlease): leases reusable iOS simulators for faster runs (with optional disposable create/destroy for clean state) and queues macOS UI automation.
 - [SimSlim](https://github.com/janodev/simslim): disables unneeded Simulator background services to reduce memory use.
+- [AgentBuild Viewer](https://github.com/janodev/AgentBuildViewer): shows which tasks are executing and which ones wait for them, in a window and the menu bar.
 - **git-seed-worktree** creates a new Git worktree that can share tracked file data with an existing checkout on APFS. [Installation instructions](https://github.com/janodev/git-seed-worktree#use)
 
 AgentLease, SimLease, and SimSlim work independently. Project adapters built on
@@ -85,7 +86,7 @@ and workflow docs stay in each project's own repository.
 ## Requirements and install
 
 Requires macOS 27 or later, Swift 6.4 (Swift 6 language mode), and
-[AgentLease](https://github.com/janodev/agentlease).
+[AgentLease](https://github.com/janodev/agentlease) with support for `--kind`.
 
 ```sh
 git clone https://github.com/janodev/agentbuild.git
@@ -129,8 +130,8 @@ agentbuild run \
 ```
 
 Run a benchmark or performance-test command exclusively against participating
-compilers and normal tests (acquiring exclusive `host:compile` and `host:test`
-in the account-wide host registry):
+compilers and normal tests (by default acquiring exclusive `host:compile` and
+`host:test` in the account-wide host registry):
 
 ```sh
 agentbuild performance-test \
@@ -142,6 +143,42 @@ agentbuild performance-test \
 Arguments after `--` remain literal with no implicit shell expansion; invoke a
 shell explicitly when needed. Use `--working-directory`, `--artifacts-root`,
 `--lease-home`, and `--wait-seconds` to configure execution.
+
+### Choosing what waits for what
+
+Builds and tests from every project on the Mac wait for each other according to one
+optional file, `~/.agentlease/policy.json`. It says which leases each kind of work
+takes. Without the file, these rules apply:
+
+```json
+{
+  "compile":          { "exclusive": ["host:compile"] },
+  "test":             { "shared": ["host:test"] },
+  "parallel-test":    { "exclusive": ["host:parallel-test"], "shared": ["host:test"] },
+  "performance-test": { "exclusive": ["host:compile", "host:test"] }
+}
+```
+
+- `compile`: one at a time.
+- `test`: any number at once. For suites that run one test after another, or mostly
+  wait for a user interface.
+- `parallel-test`: one at a time, next to any number of `test` runs. For suites that
+  use every core on their own, as `swift test` does by default.
+- `performance-test`: alone, with nothing else compiling or testing.
+
+Adapters and `agentbuild performance-test` read the file whenever they need a lease,
+so a change applies to the next one without rebuilding anything. In a Makefile, name
+the kind and compile first:
+
+```sh
+agentlease run --kind compile -- swift build --build-tests
+agentlease run --kind parallel-test -- swift test --skip-build
+```
+
+A file that is not valid stops the command. An adapter follows the file once it is
+built with a version of AgentBuild that reads it. See AgentLease's
+[lease policy](https://github.com/janodev/agentlease/blob/main/Docs/lease-policy.md)
+for the format.
 
 ### Building a project adapter
 
@@ -180,7 +217,8 @@ acquired performance-test lease (`HostTestAdmission` `.performance` or
 and exclusive `host:test` cooperatively across participating workloads). The
 shared registry defaults to the effective account's `~/.agentlease` (or an
 explicit shared `AGENTLEASE_COMPILE_HOME`). Pass `WAIT_SECONDS` to bound test
-lease acquisition waits.
+lease acquisition waits. These are the standard rules, which
+[the policy file](#choosing-what-waits-for-what) can change.
 
 To test `WarmBuildSlot` against four real macOS Xcode builds (verifying that
 switching worktrees with identical inputs skips Swift compilation and that

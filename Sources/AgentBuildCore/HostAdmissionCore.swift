@@ -16,11 +16,6 @@ enum HostAdmissionCore {
     @TaskLocal
     private static var activeRegistries: Set<String> = []
 
-    private static let hostResources: Set<String> = [
-        HostCompilationAdmission.resource,
-        HostTestAdmission.resource,
-    ]
-
     static func selectedRoot(environment: [String: String]) throws -> String {
         if let selected = environment[HostCompilationAdmission.homeEnvironmentKey] {
             guard selected.hasPrefix("/"), !selected.utf8.contains(0) else {
@@ -32,7 +27,7 @@ enum HostAdmissionCore {
     }
 
     static func withLease<Result: Sendable>(
-        resources: ResourceSet,
+        kind: String,
         environment: [String: String],
         label: String,
         waitSeconds: Double?,
@@ -44,12 +39,14 @@ enum HostAdmissionCore {
         }
         let selectedRoot = try selectedRoot(environment: environment)
         let canonicalRoot = canonicalPath(selectedRoot)
-        try rejectNestedHostAdmission(targetCanonicalRoot: canonicalRoot, environment: environment)
+        let policy = try LeasePolicy(stateRoot: canonicalRoot)
+        let resources = try policy.resources(for: kind)
+        try rejectNestedHostAdmission(targetCanonicalRoot: canonicalRoot, policy: policy, environment: environment)
 
         let paths = try AgentLeasePaths.open(selectedRoot: selectedRoot)
         let openedCanonicalRoot = canonicalPath(paths.rootPath)
         if openedCanonicalRoot != canonicalRoot {
-            try rejectNestedHostAdmission(targetCanonicalRoot: openedCanonicalRoot, environment: environment)
+            try rejectNestedHostAdmission(targetCanonicalRoot: openedCanonicalRoot, policy: policy, environment: environment)
         }
 
         let runID = UUID().uuidString
@@ -78,6 +75,7 @@ enum HostAdmissionCore {
 
     private static func rejectNestedHostAdmission(
         targetCanonicalRoot: String,
+        policy: LeasePolicy,
         environment: [String: String]
     ) throws {
         if activeRegistries.contains(targetCanonicalRoot) {
@@ -87,6 +85,8 @@ enum HostAdmissionCore {
             return
         }
         let heldSet = Set(held.split(separator: ",").map(String.init))
+        // A wrapper started before the policy changed can still hold the standard resources.
+        let hostResources = policy.resources.union(LeasePolicy.standard.resources)
         guard !heldSet.isDisjoint(with: hostResources) else {
             return
         }

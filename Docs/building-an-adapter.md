@@ -208,6 +208,11 @@ lease while coding, waiting for input, or running unrelated checks. Never remove
 another process's active lock or infer inactivity from metadata age. Use owner
 and kernel-lock evidence.
 
+The table names the standard resources. The registry's optional `policy.json`, the
+[AgentLease lease policy](https://github.com/janodev/agentlease/blob/main/Docs/lease-policy.md),
+can change what the `compile`, `test`, and `performance-test` kinds take. Admission
+reads it each time, so adapters must not name or check these resources themselves.
+
 All participating projects must use the same account-wide host registry for
 `host:compile` and `host:test`. The shared default is the effective account's
 home plus `.agentlease`, not inherited `HOME` or checkout-local

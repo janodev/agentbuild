@@ -40,20 +40,20 @@ agentbuild_resolve_host_registry 'running agentbuild tests'
 if [ "$agentbuild_test_mode" = "performance" ]; then
     if [ -n "$agentbuild_wait_seconds" ]; then
         exec env AGENTLEASE_HOME="$agentbuild_registry" agentlease run \
-            --resource host:compile --resource host:test \
+            --kind performance-test \
             --label 'Performance test agentbuild' \
             --wait-seconds "$agentbuild_wait_seconds" -- "$@"
     fi
     exec env AGENTLEASE_HOME="$agentbuild_registry" agentlease run \
-        --resource host:compile --resource host:test \
+        --kind performance-test \
         --label 'Performance test agentbuild' -- "$@"
 fi
 
 if [ -n "$agentbuild_wait_seconds" ]; then
     exec env AGENTLEASE_HOME="$agentbuild_registry" agentlease run \
-        --shared-resource host:test --label 'Test agentbuild' \
+        --kind test --label 'Test agentbuild' \
         --wait-seconds "$agentbuild_wait_seconds" -- "$@"
 fi
 
 exec env AGENTLEASE_HOME="$agentbuild_registry" agentlease run \
-    --shared-resource host:test --label 'Test agentbuild' -- "$@"
+    --kind test --label 'Test agentbuild' -- "$@"

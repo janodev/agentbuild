@@ -1,4 +1,5 @@
 import AgentBuildCore
+import AgentLeaseCore
 import ArgumentParser
 import Foundation
 
@@ -7,7 +8,8 @@ struct PerformanceTestCommand: AsyncParsableCommand {
         commandName: "performance-test",
         abstract: "Run a performance-test command exclusively against host compilation and test leases.",
         discussion: """
-        Acquires exclusive host:compile and exclusive host:test in the account-wide
+        Acquires what the lease policy assigns to performance-test, by default exclusive
+        host:compile and exclusive host:test, in the account-wide
         host registry (AGENTLEASE_COMPILE_HOME or the effective account's ~/.agentlease),
         then runs the command after -- while retaining raw stdout/stderr logs and native
         termination evidence. Compile the benchmark binary before invoking this route so
@@ -56,14 +58,17 @@ struct PerformanceTestCommand: AsyncParsableCommand {
         }
         let request: ManagedCommand
         do {
+            let leases = try HostTestAdmission.resourceSet(
+                for: .performance, policy: LeasePolicy(stateRoot: resolvedLeaseHome)
+            ).leases
             request = try ManagedCommand(
                 executable: executable,
                 arguments: Array(invocation.dropFirst()),
                 workingDirectory: directory,
                 artifactsRoot: artifactsRoot ?? URL(fileURLWithPath: directory)
                     .appendingPathComponent("Artifacts/AgentBuild").path,
-                exclusiveResources: [HostCompilationAdmission.resource, HostTestAdmission.resource],
-                sharedResources: [],
+                exclusiveResources: leases.filter { $0.mode == .exclusive }.map(\.resource.value),
+                sharedResources: leases.filter { $0.mode == .shared }.map(\.resource.value),
                 leaseHome: resolvedLeaseHome,
                 label: label,
                 waitSeconds: waitSeconds

@@ -30,12 +30,13 @@ public struct XcodeExecutionPhase: Equatable, Sendable {
         requiresCompilation ? HostCompilationAdmission.resource : nil
     }
 
-    public func hostResources(testMode: HostTestMode) throws -> ResourceSet {
+    /// What the phase takes under `policy`. Admission reads the policy of its registry.
+    public func hostResources(testMode: HostTestMode, policy: LeasePolicy = .standard) throws -> ResourceSet {
         switch kind {
         case .compilation:
-            try ResourceSet([HostCompilationAdmission.resource])
+            try policy.resources(for: HostCompilationAdmission.kind)
         case .testExecution:
-            try HostTestAdmission.resourceSet(for: testMode)
+            try HostTestAdmission.resourceSet(for: testMode, policy: policy)
         }
     }
 

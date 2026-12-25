@@ -11,6 +11,14 @@ public enum HostTestMode: String, Codable, Equatable, Sendable {
     /// active builds and tests and blocking new participating workloads until
     /// measurement finishes.
     case performance
+
+    /// The kind of work in the lease policy.
+    public var kind: String {
+        switch self {
+        case .standard: "test"
+        case .performance: "performance-test"
+        }
+    }
 }
 
 /// Account-wide test and performance-test admission sharing the same registry
@@ -28,13 +36,9 @@ public struct HostTestAdmission: Sendable {
         try HostAdmissionCore.selectedRoot(environment: environment)
     }
 
-    public static func resourceSet(for mode: HostTestMode) throws -> ResourceSet {
-        switch mode {
-        case .standard:
-            try ResourceSet(exclusive: [], shared: [Self.resource])
-        case .performance:
-            try ResourceSet(exclusive: [Self.compilationResource, Self.resource], shared: [])
-        }
+    /// What `mode` takes under `policy`. Admission reads the policy of its registry.
+    public static func resourceSet(for mode: HostTestMode, policy: LeasePolicy = .standard) throws -> ResourceSet {
+        try policy.resources(for: mode.kind)
     }
 
     public static func defaultLabel(for mode: HostTestMode) -> String {
@@ -57,9 +61,8 @@ public struct HostTestAdmission: Sendable {
         operation: @Sendable (HostTestLease) async throws -> Result
     ) async throws -> Result {
         let resolvedLabel = label ?? Self.defaultLabel(for: mode)
-        let resources = try Self.resourceSet(for: mode)
         return try await HostAdmissionCore.withLease(
-            resources: resources,
+            kind: mode.kind,
             environment: environment,
             label: resolvedLabel,
             waitSeconds: waitSeconds,
@@ -67,7 +70,6 @@ public struct HostTestAdmission: Sendable {
         ) { ownership, paths, runID in
             try await operation(HostTestLease(
                 mode: mode,
-                expectedDescriptorCount: resources.leases.count,
                 ownership: ownership,
                 paths: paths,
                 runID: runID
@@ -87,13 +89,12 @@ public final class HostTestLease: Sendable {
 
     fileprivate init(
         mode: HostTestMode,
-        expectedDescriptorCount: Int,
         ownership: LeaseSet,
         paths: AgentLeasePaths,
         runID: String
     ) {
         self.mode = mode
-        self.expectedDescriptorCount = expectedDescriptorCount
+        expectedDescriptorCount = ownership.leases.count
         self.ownership = ownership
         self.paths = paths
         self.runID = runID

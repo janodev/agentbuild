@@ -44,6 +44,9 @@ publishing project policy in the shared executable.
 
 # Compilation and installation
 
+The leases named here are the standard ones. The registry's optional `policy.json`
+can change what each kind of work takes, and admission reads it every time.
+
 Repository Make routes compile under exclusive AgentLease `host:compile`, using
 all logical CPU cores by default. Standard tests (`make test`) build under
 `host:compile`, release it, and execute under shared `host:test` so normal
