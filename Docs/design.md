@@ -112,9 +112,10 @@ metadata age.
 Every admission uses the pinned AgentLease queue. `agentlease queue` lists
 wait UUIDs in the selected registry. `agentlease promote <wait-id>` moves
 one wait to Run Next, behind pauses and ahead of high and normal work.
-It preserves the original ticket and deadline and cannot promote another
-phase or a slot owner. Rebuild the CLI and all linked clients together
-before switching to schema 2 wait records.
+It preserves the original ticket and deadline. Promotion does not transfer
+to later phases or to a blocking slot owner. If that owner is queued for
+a host lease, its own wait can be promoted directly. Rebuild the CLI and
+all linked clients together before switching to schema 2 wait records.
 
 Native termination, executed-test counts, source drift, cancellation, evidence
 publication, and ancillary maintenance outcomes remain separate observations.
