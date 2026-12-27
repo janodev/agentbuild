@@ -1,5 +1,6 @@
 import AgentBuildCLISupport
 import AgentBuildCore
+import AgentLeaseCore
 import ArgumentParser
 import Foundation
 
@@ -31,6 +32,9 @@ struct RunCommand: AsyncParsableCommand {
     @Option(help: "Maximum seconds to wait for resource admission.")
     var waitSeconds: Double?
 
+    @Option(help: "Queue priority (normal or high). Overrides AGENTLEASE_PRIORITY and the policy.")
+    var priority: String?
+
     @Flag(help: "Print only the final JSON report to standard output.")
     var json = false
 
@@ -57,7 +61,8 @@ struct RunCommand: AsyncParsableCommand {
                 sharedResources: sharedResource,
                 leaseHome: leaseHome,
                 label: label,
-                waitSeconds: waitSeconds
+                waitSeconds: waitSeconds,
+                priority: LeasePriority.resolve(option: priority)
             )
         } catch {
             throw ValidationError(String(describing: error))

@@ -53,7 +53,7 @@ enum HostAdmissionCore {
         let acquiredAt = RunRecord.timestamp()
         let coordinatorPID = getpid()
         let ownership = try await LeaseSet.acquire(
-            resources, paths: paths, waitSeconds: waitSeconds,
+            resources, paths: paths, waitSeconds: waitSeconds, environment: environment,
             initialMetadata: { lease in
                 LockMetadata(resourceName: lease.resource.value, leaseMode: lease.mode,
                              runID: runID, coordinatorPID: coordinatorPID, childPID: nil,

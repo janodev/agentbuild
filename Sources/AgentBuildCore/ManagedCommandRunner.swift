@@ -18,6 +18,7 @@ public struct ManagedCommandRunner: Sendable {
         guard !ChildEnvironment.isNested(environment: environment) else {
             throw ManagedExecutionError.nestedExecution
         }
+        let priority = try command.priority ?? LeasePriority.resolve(environment: environment, fallback: command.resources.priority)
         let paths = try command.leaseHome.map { try AgentLeasePaths.open(selectedRoot: $0) }
             ?? AgentLeasePaths.open(environment: environment)
         let runID = UUID().uuidString
@@ -41,7 +42,15 @@ public struct ManagedCommandRunner: Sendable {
                 command.resources,
                 paths: paths,
                 waitSeconds: remainingWait,
-                initialMetadata: { context.value($0, state: .acquiring, childPID: nil) }
+                priority: priority,
+                environment: environment,
+                initialMetadata: { context.value($0, state: .acquiring, childPID: nil) },
+                onContention: { lease, metadata in
+                    guard let waiter = metadata.queuedAhead else { return }
+                    let name = waiter.label.map { AgentLeaseFailure.sanitized($0) + " " } ?? ""
+                    let message = "agentbuild: waiting for \(lease.resource.value) behind \(name)pid=\(waiter.waitingPID)\n"
+                    FileHandle.standardError.write(Data(message.utf8))
+                }
             )
             lease = acquired
             admission.release()

@@ -63,7 +63,7 @@ public struct WarmBuildSlot: Sendable {
         let registry = try AgentLeasePaths.open(selectedRoot: HostCompilationAdmission.selectedRoot(environment: environment))
         let runID = UUID().uuidString
         let ownership = try await LeaseSet.acquire(ResourceSet([resource]), paths: registry,
-                                                   waitSeconds: waitSeconds) { lease in
+                                                   waitSeconds: waitSeconds, environment: environment) { lease in
             LockMetadata(resourceName: lease.resource.value, leaseMode: lease.mode, runID: runID,
                          coordinatorPID: getpid(), childPID: nil, mode: .run, state: .acquired,
                          label: "Prepare and use build slot", bead: nil, acquiredAt: RunRecord.timestamp())

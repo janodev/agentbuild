@@ -7,6 +7,41 @@ import Testing
 
 @Suite("Managed CLI signal and argument contracts")
 struct ManagedCLITests {
+    @Test(arguments: [false, true])
+    func prioritySurvivesCLIAndManagedExecution(performance: Bool) async throws {
+        let f = try CLIFixture()
+        defer { f.remove() }
+        let paths = try AgentLeasePaths.open(selectedRoot: f.leaseHome.path)
+        let holder = try FileLock(resource: ResourceName(performance ? "host:compile" : "fixture:work"), paths: paths)
+        try #require(try holder.tryAcquire())
+        defer { holder.release() }
+        let folder = f.leaseHome.appendingPathComponent("waits")
+        for (option, env, expected) in [(nil, nil, performance ? "high" : "normal"),
+                                        ("normal", "high", "normal"), ("high", "invalid", "high"),
+                                        (nil, "high", "high")] as [(String?, String?, String)] {
+            let process = performance ? f.performanceProcess(arguments: ["-c", "true"]) : f.process(arguments: ["-c", "true"])
+            process.environment?["AGENTLEASE_COMPILE_HOME"] = f.leaseHome.path
+            process.environment?["AGENTLEASE_PRIORITY"] = env
+            if let option { process.arguments?.insert(contentsOf: ["--priority", option], at: 1) }
+            process.standardOutput = FileHandle.nullDevice
+            try process.run()
+            defer { f.stop(process) }
+            try await cliWaitUntil {
+                let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+                return (files ?? []).compactMap { WaitRecord.live(at: $0.path) }.contains {
+                    $0.coordinatorPID == process.processIdentifier && $0.priority?.rawValue == expected
+                }
+            }
+        }
+        let bad = performance ? f.performanceProcess(arguments: ["-c", "true"]) : f.process(arguments: ["-c", "true"])
+        bad.environment?["AGENTLEASE_COMPILE_HOME"] = f.leaseHome.path
+        bad.environment?["AGENTLEASE_PRIORITY"] = "urgent"
+        try bad.run()
+        defer { f.stop(bad) }
+        try await cliWaitUntil { !bad.isRunning }
+        #expect(bad.terminationStatus == 64)
+    }
+
     @Test func unsafeArtifactSetupIsADriverFailureWithoutLaunching() async throws {
         let fixture = try CLIFixture()
         defer { fixture.remove() }

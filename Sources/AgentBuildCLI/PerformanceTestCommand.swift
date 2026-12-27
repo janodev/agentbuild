@@ -32,6 +32,9 @@ struct PerformanceTestCommand: AsyncParsableCommand {
     @Option(help: "Maximum seconds to wait for host:compile and host:test admission.")
     var waitSeconds: Double?
 
+    @Option(help: "Queue priority (normal or high). Overrides AGENTLEASE_PRIORITY and the policy.")
+    var priority: String?
+
     @Flag(help: "Print only the final JSON report to standard output.")
     var json = false
 
@@ -58,9 +61,10 @@ struct PerformanceTestCommand: AsyncParsableCommand {
         }
         let request: ManagedCommand
         do {
-            let leases = try HostTestAdmission.resourceSet(
+            let resources = try HostTestAdmission.resourceSet(
                 for: .performance, policy: LeasePolicy(stateRoot: resolvedLeaseHome)
-            ).leases
+            )
+            let leases = resources.leases
             request = try ManagedCommand(
                 executable: executable,
                 arguments: Array(invocation.dropFirst()),
@@ -71,7 +75,8 @@ struct PerformanceTestCommand: AsyncParsableCommand {
                 sharedResources: leases.filter { $0.mode == .shared }.map(\.resource.value),
                 leaseHome: resolvedLeaseHome,
                 label: label,
-                waitSeconds: waitSeconds
+                waitSeconds: waitSeconds,
+                priority: LeasePriority.resolve(option: priority, fallback: resources.priority)
             )
         } catch {
             throw ValidationError(String(describing: error))

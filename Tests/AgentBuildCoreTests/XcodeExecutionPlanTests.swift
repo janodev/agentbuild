@@ -144,6 +144,8 @@ struct XcodeExecutionPlanTests {
         defer { fixture.remove() }
         let plan = try XcodeExecutionPlan(arguments: ["test"])
         let perfResources = try plan.phases[1].hostResources(testMode: .performance)
+        #expect(perfResources.priority == .high)
+        #expect(try plan.phases[0].hostResources(testMode: .performance).priority == .normal)
         #expect(perfResources.leases.map(\.resource.value) == ["host:compile", "host:test"])
         #expect(perfResources.leases.map(\.mode) == [.exclusive, .exclusive])
 

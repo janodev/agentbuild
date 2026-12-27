@@ -25,10 +25,12 @@ struct HostTestAdmissionTests {
 
     @Test func plannedResourceSetsMatchModeSemantics() throws {
         let standard = try HostTestAdmission.resourceSet(for: .standard)
+        #expect(standard.priority == .normal)
         #expect(standard.leases.map(\.resource.value) == ["host:test"])
         #expect(standard.leases.map(\.mode) == [.shared])
 
         let performance = try HostTestAdmission.resourceSet(for: .performance)
+        #expect(performance.priority == .high)
         #expect(performance.leases.map(\.resource.value) == ["host:compile", "host:test"])
         #expect(performance.leases.map(\.mode) == [.exclusive, .exclusive])
     }

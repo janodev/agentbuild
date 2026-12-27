@@ -9,6 +9,7 @@ public struct ManagedCommand: Sendable {
     public let leaseHome: String?
     public let label: String
     public let waitSeconds: Double?
+    public let priority: LeasePriority?
     let resources: ResourceSet
 
     public init(
@@ -20,7 +21,8 @@ public struct ManagedCommand: Sendable {
         sharedResources: [String] = [],
         leaseHome: String? = nil,
         label: String = "agentbuild command",
-        waitSeconds: Double? = nil
+        waitSeconds: Double? = nil,
+        priority: LeasePriority? = nil
     ) throws {
         for path in [executable, workingDirectory, artifactsRoot] + (leaseHome.map { [$0] } ?? []) {
             guard path.hasPrefix("/"), !path.utf8.contains(0) else {
@@ -41,6 +43,7 @@ public struct ManagedCommand: Sendable {
         self.leaseHome = leaseHome
         self.label = label
         self.waitSeconds = waitSeconds
+        self.priority = priority
         resources = try ResourceSet(exclusive: exclusiveResources, shared: sharedResources)
     }
 }

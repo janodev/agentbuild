@@ -32,6 +32,28 @@ import Testing
         }
     }
 
+    @Test func hostAndSlotUseTheSuppliedEnvironment() async throws {
+        let f = try Fixture()
+        defer { f.base.remove() }
+        var invalid = f.base.environment
+        invalid[LeasePriority.environmentKey] = "urgent"
+        await #expect(throws: AgentLeaseFailure.self) {
+            try await WarmBuildSlot(poolDirectory: f.pool.path, key: "slot").withPreparedSlot(
+                worktree: f.a.path, environment: invalid, including: { _ in true }
+            ) { _ in Issue.record("entered slot with invalid priority") }
+        }
+        await #expect(throws: AgentLeaseFailure.self) {
+            try await HostCompilationAdmission().withLease(environment: invalid) { _ in
+                Issue.record("compiled with invalid priority")
+            }
+        }
+        await #expect(throws: AgentLeaseFailure.self) {
+            try await HostTestAdmission().withLease(environment: invalid) { _ in
+                Issue.record("tested with invalid priority")
+            }
+        }
+    }
+
     @Test func switchingWorktreesReconcilesContentsModesNamesAndTypes() async throws {
         let f = try Fixture()
         defer { f.base.remove() }

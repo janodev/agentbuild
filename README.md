@@ -166,6 +166,24 @@ takes. Without the file, these rules apply:
   use every core on their own, as `swift test` does by default.
 - `performance-test`: alone, with nothing else compiling or testing.
 
+Both commands accept `--priority normal` or `--priority high`. The option wins
+over `AGENTLEASE_PRIORITY`, then the policy applies. For example, run
+`AGENTLEASE_PRIORITY=high make test` to raise both build and test admission.
+The performance-test kind defaults to high, including when its policy entry
+only lists resources. Compilation for a benchmark remains a separate compile
+request. The queue favors high work across its whole request. At equal priority
+the oldest waiter has precedence on its first unacquired resource. Shared
+readers remain compatible. Already running work finishes.
+
+Use `agentlease pause` to drain and hold the policy resources and `agentlease
+resume` in another terminal to release them. The commands must use the same
+registry as the work. For a custom host root set `AGENTLEASE_HOME` to the value
+of `AGENTLEASE_COMPILE_HOME` when invoking AgentLease directly.
+
+**Leave priority keys out of `policy.json` until all tools and adapters have
+been rebuilt.** Older strict readers reject the whole file. They still honor
+kernel ownership but can jump the queue.
+
 Adapters and `agentbuild performance-test` read the file whenever they need a lease,
 so a change applies to the next one without rebuilding anything. In a Makefile, name
 the kind and compile first:
