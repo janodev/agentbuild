@@ -183,10 +183,21 @@ over `AGENTLEASE_PRIORITY`, then the policy applies. For example, run
 `AGENTLEASE_PRIORITY=high make test` to raise both build and test admission.
 The performance-test kind defaults to high, including when its policy entry
 only lists resources. Compilation for a benchmark remains a separate compile
-request. The queue favors high work across its whole request. At equal priority
-the oldest waiter has precedence on its first unacquired resource. Shared
-readers remain compatible. Already running work finishes. A continuous stream
-of conflicting high requests can keep normal work waiting indefinitely.
+request.
+
+To move a waiting task ahead of high-priority work, run `agentlease queue`,
+copy its full wait UUID and run `agentlease promote <wait-id>`. Use the same
+`AGENTLEASE_HOME` as that wait. For a project registry this is its
+`--lease-home` path. For a custom host registry use `AGENTLEASE_COMPILE_HOME`
+as the value of `AGENTLEASE_HOME`. The viewer offers **Run Next** on the
+same wait. Promotion ends when that acquisition finishes. A later test
+phase has its own wait and priority.
+
+The order is **Pause → Run Next → high → normal**. Higher ranks reserve
+the whole request. At equal rank the oldest waiter has precedence on its
+first unacquired resource. Shared readers remain compatible. Running work
+finishes. A continuous stream of higher-ranked requests can keep lower
+ranks waiting indefinitely.
 
 Priority does not pass to a build slot's current owner. If a normal task holds
 the slot a high task needs, the high task waits through the owner's entire
@@ -202,12 +213,13 @@ resume` in another terminal to release them. The commands must use the same
 registry as the work. For a custom host root set `AGENTLEASE_HOME` to the value
 of `AGENTLEASE_COMPILE_HOME` when invoking AgentLease directly.
 
-**Leave priority keys out of `policy.json` until all tools and adapters have
-been rebuilt.** Older strict readers reject the whole file. Only rebuilt
-tools honor priority and yield to a pending pause. Older adapters silently
-ignore `AGENTLEASE_PRIORITY`, even an invalid value, and never yield to the
-queue. A stream of older clients can starve a pause or performance test
-indefinitely. All versions still respect held kernel locks.
+**Drain the queue and rebuild all tools and adapters together.** Run Next
+requires the same AgentLease revision across participants. Leave priority
+keys out of `policy.json` until every reader has been rebuilt. Older strict
+readers reject the whole file. Tools predating priority silently ignore
+`AGENTLEASE_PRIORITY`, even an invalid value, and never yield to the queue.
+A stream of these clients can starve a pause or performance test indefinitely.
+All versions still respect held kernel locks.
 
 Adapters and `agentbuild performance-test` read the file whenever they need a lease,
 so a change applies to the next one without rebuilding anything. In a Makefile, name

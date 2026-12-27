@@ -7,6 +7,55 @@ import Testing
 
 @Suite("Managed CLI signal and argument contracts")
 struct ManagedCLITests {
+    @Test("The AgentLease CLI can promote one already waiting managed command ahead of high work",
+          arguments: [false, true])
+    func runNextManagedCommand(performance: Bool) async throws {
+        let f = try CLIFixture()
+        defer { f.remove() }
+        let paths = try AgentLeasePaths.open(selectedRoot: f.leaseHome.path)
+        let holder = try FileLock(resource: ResourceName(performance ? "host:compile" : "fixture:work"), paths: paths)
+        try #require(try holder.tryAcquire())
+        defer { holder.release() }
+        let order = f.directory.appendingPathComponent("order")
+        let folder = f.leaseHome.appendingPathComponent("waits")
+        var commands: [Process] = []
+        defer { commands.forEach { f.stop($0) } }
+        var targetID: String?
+        for level in ["high", "normal"] {
+            let args = ["-c", "echo \"$1\" >> \"$2\"", "sh", level, order.path]
+            let child = performance ? f.performanceProcess(arguments: args) : f.process(arguments: args)
+            child.arguments?.insert(contentsOf: ["--priority", level], at: 1)
+            child.environment?["AGENTLEASE_COMPILE_HOME"] = f.leaseHome.path
+            child.standardOutput = FileHandle.nullDevice
+            try child.run()
+            commands.append(child)
+            try await cliWaitUntil {
+                let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+                targetID = (files ?? []).compactMap { WaitRecord.live(at: $0.path) }.first {
+                    $0.coordinatorPID == child.processIdentifier && $0.priority?.rawValue == level
+                }?.id
+                return targetID != nil
+            }
+        }
+
+        let promote = Process()
+        promote.executableURL = URL(filePath: "/usr/bin/env")
+        promote.arguments = ["agentlease", "promote", try #require(targetID)]
+        promote.environment = ProcessInfo.processInfo.environment.merging([
+            AgentLeasePaths.homeEnvironmentKey: f.leaseHome.path
+        ]) { _, registry in registry }
+        promote.standardError = FileHandle.nullDevice
+        try promote.run()
+        defer { f.stop(promote) }
+        try await cliWaitUntil { !promote.isRunning }
+        try #require(promote.terminationStatus == 0)
+        #expect(!FileManager.default.fileExists(atPath: order.path))
+        holder.release()
+        try await cliWaitUntil { commands.allSatisfy { !$0.isRunning } }
+        #expect(commands.map(\.terminationStatus) == [0, 0])
+        #expect(try String(contentsOf: order, encoding: .utf8) == "normal\nhigh\n")
+    }
+
     @Test("An adapter's filtered child can finish while a high request waits for the adapter")
     func outerLeaseSurvivesFiltering() async throws {
         let f = try CLIFixture()

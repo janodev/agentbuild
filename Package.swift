@@ -11,7 +11,7 @@ let package = Package(
         .library(name: "AgentBuildCLISupport", targets: ["AgentBuildCLISupport"]),
     ],
     dependencies: [
-        .package(url: "git@github.com:janodev/agentlease.git", revision: "b9faac86cfd6f5a50edbb536736a9a78959a70bb"),
+        .package(url: "git@github.com:janodev/agentlease.git", revision: "69e5e8672b7f1cf467ec059766414a91a3c3bbf1"),
         .package(url: "https://github.com/apple/swift-argument-parser.git", exact: "1.8.2"),
         .package(url: "https://github.com/swiftlang/swift-subprocess.git", exact: "1.0.0"),
     ],

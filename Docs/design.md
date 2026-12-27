@@ -109,6 +109,13 @@ order can close a cycle through a UI lock or a lease in another registry.
 Adapters define cache/session retention and never infer an inactive lock from
 metadata age.
 
+Every admission uses the pinned AgentLease queue. `agentlease queue` lists
+wait UUIDs in the selected registry. `agentlease promote <wait-id>` moves
+one wait to Run Next, behind pauses and ahead of high and normal work.
+It preserves the original ticket and deadline and cannot promote another
+phase or a slot owner. Rebuild the CLI and all linked clients together
+before switching to schema 2 wait records.
+
 Native termination, executed-test counts, source drift, cancellation, evidence
 publication, and ancillary maintenance outcomes remain separate observations.
 Raw logs and native result bundles accompany reports; formatting success cannot
