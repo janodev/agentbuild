@@ -99,6 +99,18 @@ lease and atomically copies it to `~/Developer/tools/agentbuild` (set `BIN_DIR`
 to an absolute directory to install elsewhere; it never symlinks into `.build`).
 Add `~/Developer/tools` to `PATH`.
 
+### Updating a build host
+
+Some adapters include the installed `agentlease` binary's digest in their build
+identity. Replacing it during a session can make the result inconclusive.
+A different digest starts those caches empty, so reserve disk space for new
+build products alongside the old caches.
+
+Stop scheduling work and wait for every affected session to finish. Replace
+`agentlease` once, install AgentBuild, rebuild and install each adapter against
+the same revisions, then update the viewer. Resume scheduling only after the
+updates. Leave `policy.json` unchanged throughout.
+
 ## Quick start
 
 If you already have a worktree, run AgentBuild from that checkout. To create a
@@ -173,7 +185,17 @@ The performance-test kind defaults to high, including when its policy entry
 only lists resources. Compilation for a benchmark remains a separate compile
 request. The queue favors high work across its whole request. At equal priority
 the oldest waiter has precedence on its first unacquired resource. Shared
-readers remain compatible. Already running work finishes.
+readers remain compatible. Already running work finishes. A continuous stream
+of conflicting high requests can keep normal work waiting indefinitely.
+
+Priority does not pass to a build slot's current owner. If a normal task holds
+the slot a high task needs, the high task waits through the owner's entire
+turn in the host queue and until it releases the slot.
+
+**Take every other lock before `host:test`.** Never wait for a UI lock,
+a lease in another registry or another outside lock while holding `host:test`.
+A queued exclusive waiter can block a new shared test, completing a cycle.
+The cycle search cannot see external waits or tools without wait records.
 
 Use `agentlease pause` to drain and hold the policy resources and `agentlease
 resume` in another terminal to release them. The commands must use the same
@@ -181,8 +203,11 @@ registry as the work. For a custom host root set `AGENTLEASE_HOME` to the value
 of `AGENTLEASE_COMPILE_HOME` when invoking AgentLease directly.
 
 **Leave priority keys out of `policy.json` until all tools and adapters have
-been rebuilt.** Older strict readers reject the whole file. They still honor
-kernel ownership but can jump the queue.
+been rebuilt.** Older strict readers reject the whole file. Only rebuilt
+tools honor priority and yield to a pending pause. Older adapters silently
+ignore `AGENTLEASE_PRIORITY`, even an invalid value, and never yield to the
+queue. A stream of older clients can starve a pause or performance test
+indefinitely. All versions still respect held kernel locks.
 
 Adapters and `agentbuild performance-test` read the file whenever they need a lease,
 so a change applies to the next one without rebuilding anything. In a Makefile, name

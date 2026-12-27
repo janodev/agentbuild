@@ -103,6 +103,9 @@ after releasing the build lease. Nested host admission on the same registry
 so a shared `host:test` holder cannot invert lock order by acquiring
 `host:compile`. Device and UI workflows use one outer device or desktop
 coordination boundary spanning their required preparation and teardown.
+Acquire every other lock before `host:test`. Never wait for one while holding
+it. A queued exclusive request blocks later shared tests, so an opposite lock
+order can close a cycle through a UI lock or a lease in another registry.
 Adapters define cache/session retention and never infer an inactive lock from
 metadata age.
 

@@ -7,6 +7,49 @@ import Testing
 
 @Suite("Managed CLI signal and argument contracts")
 struct ManagedCLITests {
+    @Test("An adapter's filtered child can finish while a high request waits for the adapter")
+    func outerLeaseSurvivesFiltering() async throws {
+        let f = try CLIFixture()
+        defer { f.remove() }
+        let paths = try AgentLeasePaths.open(selectedRoot: f.leaseHome.path)
+        let outer = try await LeaseSet.acquire(ResourceSet(["adapter:slot"]), paths: paths, waitSeconds: 2) { lease in
+            LockMetadata(resourceName: lease.resource.value, leaseMode: lease.mode, runID: "parent",
+                         coordinatorPID: getpid(), childPID: nil, mode: .run, state: .acquired,
+                         label: nil, bead: nil, acquiredAt: RunRecord.timestamp())
+        }
+        defer { outer.release() }
+        let high = f.process(arguments: ["-c", "true"])
+        high.arguments?.insert(contentsOf: ["--priority", "high", "--resource", "adapter:slot"], at: 1)
+        high.standardOutput = FileHandle.nullDevice
+        try high.run()
+        defer { f.stop(high) }
+        let folder = f.leaseHome.appendingPathComponent("waits")
+        try await cliWaitUntil {
+            let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            return (files ?? []).compactMap { WaitRecord.live(at: $0.path) }.contains {
+                $0.coordinatorPID == high.processIdentifier && $0.current?.resource.value == "adapter:slot"
+            }
+        }
+        // The adapter waits for this child. It passes no descriptor or immediate
+        // held-resource marker. Only the filtered environment carries the dependency.
+        let child = f.process(arguments: ["-c", "true"])
+        child.arguments?.insert(contentsOf: ["--wait-seconds", "0"], at: 1)
+        child.environment = try ChildEnvironmentPolicy.inheritedEnvironment(from: [
+            AgentLeasePaths.homeEnvironmentKey: paths.rootPath, LeasePriority.environmentKey: "normal"
+        ])
+        #expect(child.environment?[ChildEnvironment.heldResourcesKey] == nil)
+        #expect(child.environment?[LeasePriority.environmentKey] == "normal")
+        child.standardOutput = FileHandle.nullDevice
+        try child.run()
+        defer { f.stop(child) }
+        try await cliWaitUntil { !child.isRunning }
+        #expect(child.terminationStatus == 0)
+        #expect(high.isRunning)
+        outer.release()
+        try await cliWaitUntil { !high.isRunning }
+        #expect(high.terminationStatus == 0)
+    }
+
     @Test(arguments: [false, true])
     func prioritySurvivesCLIAndManagedExecution(performance: Bool) async throws {
         let f = try CLIFixture()

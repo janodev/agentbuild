@@ -109,6 +109,12 @@ once, before host admission. Cleanup must take that same resource exclusively
 before removing the slot. Two callers selecting the same slot wait for
 exclusive ownership, subject to `waitSeconds`.
 
+There is no priority inheritance. A high request for an occupied slot waits
+through the normal owner's entire turn in the host queue, its work and slot
+release. It cannot raise that owner's priority or take the slot early.
+Acquire the slot and any other locks, including UI locks and leases in other
+registries, before `host:test`. Never acquire them while holding `host:test`.
+
 ## Input and output policy
 
 - The predicate receives each worktree-relative name encountered on disk,

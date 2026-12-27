@@ -1,3 +1,4 @@
+import AgentLeaseCore
 import Foundation
 
 public enum ChildEnvironmentError: Error, Equatable, Sendable {
@@ -8,7 +9,8 @@ public enum ChildEnvironmentError: Error, Equatable, Sendable {
 /// Explicit inherited environment shared by supervised project workflows.
 public enum ChildEnvironmentPolicy {
     public static let inheritedNames: Set<String> = [
-        "AGENTLEASE_HOME", "AGENTLEASE_COMPILE_HOME", "COLORTERM", "DEVELOPER_DIR", "HOME",
+        "AGENTLEASE_COMPILE_HOME", "AGENTLEASE_HOME", LeasePriority.environmentKey,
+        "COLORTERM", "DEVELOPER_DIR", "HOME",
         "LANG", "LC_ALL", "LC_CTYPE", "LOGNAME", "PATH", "SIMLEASE_HOST_RESOURCE", "SIMLEASE_HOME",
         "SIMLEASE_MACOS_UI", "SIMLEASE_SESSION_ID", "SIMULATOR_ID", "SIMULATOR_UDID", "TERM",
         "TMPDIR", "TOOLCHAINS", "USER", "__CF_USER_TEXT_ENCODING",
@@ -21,7 +23,9 @@ public enum ChildEnvironmentPolicy {
             guard !value.utf8.contains(0) else { throw ChildEnvironmentError.invalidInheritedValue(name) }
             retained[name] = value
         }
-        return retained
+        // Preserve the adapter's dependencies even when the child receives
+        // no immediate lease manifest. Ownership still requires descriptors.
+        return ChildEnvironment.addingOuterLeases(from: environment, to: retained)
     }
 
 }

@@ -234,16 +234,27 @@ acquire `host:compile` while holding `host:test`, and never nest or upgrade
 host leases on the same registry — sorted acquisition within one `LeaseSet`
 cannot prevent deadlocks across separate nested calls, so `HostCompilationAdmission`
 and `HostTestAdmission` reject nested host admission on the same registry.
-Pass a bounded `waitSeconds` budget for performance tests when contention is
-possible: waiting on `host:test` retains `host:compile`, and BSD `flock` does
-not guarantee reader yielding or strict writer priority under continuous shared
-`host:test` traffic. Remember that these locks provide account-wide,
-cooperative isolation across participating AgentLease/AgentBuild workloads;
-unmanaged processes, other accounts, and parallelism inside the measured test
-invocation remain outside their control. Generation needs graph ownership but
-does not automatically need a compilation lease. Classify phases that really
-compile, including auxiliary language or documentation builds, rather than
-assuming only the main build uses compilation resources.
+
+Take **every** other lock before `host:test`, including desktop coordination
+and leases in other registries. Never wait for one while holding `host:test`.
+A queued exclusive request makes later shared readers wait. An external
+dependency can then complete a cycle that AgentLease cannot see. Tools without
+wait records are also invisible to its cycle search.
+
+Build the supervised child's environment with `ChildEnvironmentPolicy` while
+the adapter owns its outer leases. It preserves `AGENTLEASE_PRIORITY` and
+registry-specific queue dependencies. It leaves out the immediate
+`AGENTLEASE_HELD_RESOURCES` marker. Keep passing the required descriptors
+for ownership.
+
+Use a bounded `waitSeconds` when appropriate. A performance test can hold
+`host:compile` while waiting for `host:test`. Older tools silently ignore
+priority and can keep it waiting indefinitely. Unmanaged work, other accounts
+and parallelism inside the test invocation remain outside this coordination.
+
+Generation needs graph ownership and may also need a compilation lease.
+Identify every phase that compiles, including auxiliary language and
+documentation builds.
 
 # Preserve native evidence
 
@@ -294,6 +305,11 @@ Do not bypass the shared host gate with routine direct `swift build`. Build
 tests under that boundary, release it, then execute tests with `--skip-build`.
 
 # Install and verify independently
+
+If the adapter includes the installed `agentlease` digest in its build
+identity, replace that binary only while affected sessions are idle. An
+in-flight result can become inconclusive, and new caches start empty after
+the change. Reserve disk space and rebuild all adapters in the same window.
 
 Build a release adapter under the compilation gate. Atomically replace a copied
 regular executable named `agentbuild-example` beside the installed, resolved

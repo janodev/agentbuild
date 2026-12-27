@@ -32,6 +32,12 @@ is distinct from the repository Makefile's account-wide compilation gate.
 An inherited nonempty `AGENTLEASE_HELD_RESOURCES` rejects nested execution;
 this version cannot adopt already-owned project resources.
 
+`ChildEnvironmentPolicy` forwards `AGENTLEASE_PRIORITY` and preserves outer
+lease dependencies by registry through `ChildEnvironment.addingOuterLeases`.
+The latter records hints for queue admission. It neither sets the immediate
+nested execution marker nor grants ownership. Keep forwarding the actual
+descriptors for every lease a supervised child must retain.
+
 # Ownership and cancellation
 
 AgentLeaseCore supplies persistent kernel locks, registry admission, sorted
