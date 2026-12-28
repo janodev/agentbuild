@@ -12,21 +12,21 @@ import Testing
         let b: URL
         let pool: URL
 
-        init() throws {
+        init(poolName: String = "slots") throws {
             base = try CompilationFixture()
             a = base.directory.appendingPathComponent("A")
             b = base.directory.appendingPathComponent("B")
-            pool = base.directory.appendingPathComponent("slots")
+            pool = base.directory.appendingPathComponent(poolName)
             for dir in [a, b, pool] {
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false,
                                                         attributes: [.posixPermissions: 0o700])
             }
         }
 
-        func use<T: Sendable>(_ tree: URL, key: String = "repo/profile",
+        func use<T: Sendable>(_ tree: URL, key: String = "repo/profile", cacheKey: String? = nil,
                               symlinks: BuildSlotSymlinkPolicy = .withinSource,
                               _ operation: @Sendable (PreparedBuildSlot) async throws -> T) async throws -> T {
-            try await WarmBuildSlot(poolDirectory: pool.path, key: key).withPreparedSlot(
+            try await WarmBuildSlot(poolDirectory: pool.path, key: key, compilationCacheKey: cacheKey).withPreparedSlot(
                 worktree: tree.path, environment: base.environment,
                 waitSeconds: 0, symlinkPolicy: symlinks, including: { $0 != "excluded" }, operation: operation)
         }

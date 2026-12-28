@@ -61,8 +61,15 @@ running tests while another compiles, an adapter can use multiple numbered
 slots, each with its own `DerivedData`, while compilation still serializes on
 `host:compile`.
 
-See [Docs/warm-build-slots.md](Docs/warm-build-slots.md) for the API and
-adapter example.
+Compatible slots can also share Xcode's content-addressable compilation cache
+(CAS). A warm slot can skip unchanged work entirely. When compilation is
+necessary, Xcode can replay a result produced in another slot or on an earlier
+branch. To opt in, pass the same `compilationCacheKey` to slots in one pool and
+append `slot.xcodebuildArguments` to the build command. These arguments set
+the slot's DerivedData path and map both the source and DerivedData roots for
+Swift and Clang. Adapters keeping separate DerivedData in each checkout can
+use [XcodeCompilationCache directly](Docs/warm-build-slots.md#keep-worktree-specific-deriveddata).
+See the [warm slot example](Docs/warm-build-slots.md#adapter-example).
 
 ## Architecture
 
@@ -275,10 +282,9 @@ explicit shared `AGENTLEASE_COMPILE_HOME`). Pass `WAIT_SECONDS` to bound test
 lease acquisition waits. These are the standard rules, which
 [the policy file](#choosing-what-waits-for-what) can change.
 
-To test `WarmBuildSlot` against four real macOS Xcode builds (verifying that
-switching worktrees with identical inputs skips Swift compilation and that
-same-size edits trigger a rebuild), use the dedicated route so per-build
-compilation admission does not nest under `host:test`:
+Use the dedicated Xcode integration route to check incremental builds,
+same-size edits and cross-slot Swift and Clang cache hits. Each build acquires
+compilation admission outside the shared `host:test` wrapper.
 
 ```sh
 make test-xcode-slot
@@ -289,7 +295,7 @@ make test-xcode-slot
 | Guide | Covers |
 | --- | --- |
 | [Docs/index.md](Docs/index.md) | Documentation index |
-| [Docs/warm-build-slots.md](Docs/warm-build-slots.md) | Reusing a warm build directory and `DerivedData` across worktrees |
+| [Docs/warm-build-slots.md](Docs/warm-build-slots.md) | Reusing DerivedData across worktrees and sharing Xcode compilation results across slots |
 | [Docs/building-an-adapter.md](Docs/building-an-adapter.md) | Minimal adapter package, routing rules, lifecycle phases, and installation |
 | [Docs/execution.md](Docs/execution.md) | Owned execution contract, cancellation, exit codes, and raw evidence |
 | [Docs/design.md](Docs/design.md) | Architecture, POSIX `exec` handoff, and diagnostics limits |

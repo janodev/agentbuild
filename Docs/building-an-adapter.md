@@ -23,8 +23,11 @@ real native validation when migrating an existing controller.
 For an Xcode adapter, choose between per-worktree DerivedData and a shared
 `AgentBuildCore.WarmBuildSlot`. A shared slot can save disk and cold builds when
 agents frequently create worktrees with similar inputs. The adapter chooses
-which inputs to mirror and which builds can share a cache. See the
-[integration example](warm-build-slots.md).
+which inputs to mirror and which builds can share a cache. To share Xcode
+compilation results across compatible slots, supply the same
+`compilationCacheKey` in one pool and use the prepared slot's
+`xcodebuildArguments`. Adapters keeping per-worktree DerivedData can instead
+use [XcodeCompilationCache directly](warm-build-slots.md#keep-worktree-specific-deriveddata).
 
 To make this option discoverable in the consuming repository, its root or
 adapter-package `AGENTS.md` can include this line:

@@ -2,8 +2,8 @@
 okf_version: "0.1"
 type: Guide
 title: Reusing a warm build directory across worktrees
-description: Adapter integration for a leased source mirror and persistent DerivedData.
-tags: [adapters, xcode, apfs, agentlease]
+description: Reuse a leased source mirror and DerivedData, and share Xcode compilation results across compatible slots.
+tags: [adapters, xcode, apfs, agentlease, caching]
 ---
 
 # Reusing a warm build directory across worktrees
@@ -33,6 +33,90 @@ runtime. Compilation still takes the account-wide `host:compile` lease.
 Constructing the slot reads the pool identity and exposes the planned paths and
 exclusive lease resource. Creation and synchronization happen in `withPreparedSlot`.
 
+## Share compilation results across slots
+
+An unchanged build in a warm slot can skip compilation and linking. When Xcode
+does schedule a compilation, it can also reuse results from a content-addressable
+store (CAS). This helps when another slot already compiled the same inputs or
+when a worktree switches back to an earlier version of a file. A cache hit can
+still leave work such as linking, copying resources and running scripts.
+
+For example, an adapter can route many worktrees through two slots. Give each
+slot a distinct key, and give both the same `compilationCacheKey` in the same
+pool. Keep the compatibility inputs in both keys. The adapter chooses which
+slot to use for each invocation.
+
+```swift
+let slots = try (0..<2).map { number in
+    try WarmBuildSlot(
+        poolDirectory: pool,
+        key: "\(compatibilityKey)/slot-\(number)",
+        compilationCacheKey: compatibilityKey
+    )
+}
+```
+
+Each slot keeps its own `src/` and `DerivedData/`. Both use one private
+`cas-<digest>.noindex/` directory directly under the pool. The cache key is
+hashed independently of the slot key. Keep separate caches for incompatible
+inputs or different trust boundaries. Omit `compilationCacheKey` or pass
+`nil` to leave Xcode's cache settings unchanged.
+
+Use the plan's `xcodebuildArguments` for preview and the prepared slot's identical
+arguments for execution. Append them once as literal arguments. They include
+`-derivedDataPath` and, when enabled, the shared cache path, compilation caching
+and Swift and Clang prefix mapping. Each compiler sees the actual source mirror
+as `/^wt` and the whole DerivedData root as `/^dd`. This covers paths such as
+`DerivedData/SourcePackages/checkouts` outside a target's project directory.
+The mappings include the short spellings of macOS temporary paths and preserve
+inherited mappings. Check for conflicting overrides, paths outside these roots,
+debugger source lookup and coverage reports in the consuming project. The
+helper leaves indexing, coverage and diagnostic verbosity to the adapter.
+
+Use a pool path without control characters, `$`, `=`, double quotes or backslashes
+when opting in. Xcode can expand or misparse these in settings and generated
+files. Spaces are supported. These restrictions apply to the pool path only.
+
+The plan exposes `compilationCache?.directory` and `compilationCache?.resource`.
+`withPreparedSlot` takes the cache resource in shared mode together with the
+exclusive slot resource before creating either directory. Pass **all**
+`slot.leaseDescriptors` to each supervised child. For cache removal, the
+adapter must take the cache resource **exclusively** in the same registry.
+Removing one slot leaves the shared store available to other slots. The
+adapter owns retention and disk limits.
+
+## Keep worktree-specific DerivedData
+
+If an adapter already owns each checkout's DerivedData, it can use
+`XcodeCompilationCache` directly. The adapter keeps its existing directory
+leases and working directory. Planning only validates path syntax and derives
+the shared store name. Use an existing user-owned pool with no symlink
+components or group or world write access. Keep the store outside worktree
+cleanup. The same pool and key select the same store and lease as a warm slot.
+
+```swift
+let cache = try XcodeCompilationCache(poolDirectory: pool, key: compatibilityKey)
+let settings = try cache.xcodebuildArguments(
+    sourceDirectory: checkout, derivedDataDirectory: derivedData
+)
+let arguments = ["-derivedDataPath", derivedData] + buildArguments + settings
+
+try await cache.withPreparedCache(environment: environment) { store, cacheLocks in
+    try await HostCompilationAdmission().withLease(environment: environment) { host in
+        try store.revalidate()
+        try await runCompiler(arguments, cacheLocks + host.inheritedDescriptors())
+    }
+}
+```
+
+Here `runCompiler` represents the adapter's supervised launch, which must
+also retain its checkout locks. Pass the settings once at command scope so
+package targets see them. The helper maps nested roots in order of specificity.
+Use canonical absolute paths without the ambiguous characters listed above
+for all three directories. The execution scope creates a private store under
+a shared lease, reusing one if present. For maintenance, resolve
+`cache.resourceName()` and take it exclusively in the host registry.
+
 ## Adapter example
 
 This build-only function takes the private adapter's admitted paths, executable
@@ -50,7 +134,7 @@ import AgentBuildCore
 import Foundation
 
 func buildInSlot(
-    worktree: String, pool: String, compatibilityKey: String, inputFiles: [String], inputDirectories: [String],
+    worktree: String, location: WarmBuildSlot, inputFiles: [String], inputDirectories: [String],
     workspace: String, scheme: String, xcodebuild: String, adapterExecutable: String,
     coordinatorEnvironment: [String: String], childEnvironment: [String: String], sessionLogs: String, retainedLocks: [Int32],
     consume: @Sendable (CapturedNativePhase, PreparedBuildSlot) async throws -> Void
@@ -66,7 +150,6 @@ func buildInSlot(
     }
     let paths = selected
     let directoryPrefixes = inputDirectories.map { Array(($0 + "/").utf8) }
-    let location = try WarmBuildSlot(poolDirectory: pool, key: compatibilityKey)
     try await location.withPreparedSlot(
         worktree: worktree, environment: coordinatorEnvironment,
         including: { path in
@@ -75,8 +158,7 @@ func buildInSlot(
     ) { slot in
         let command = try DarwinWorkloadCommand(
             executable: xcodebuild,
-            arguments: ["-workspace", workspace, "-scheme", scheme,
-                        "-derivedDataPath", slot.derivedDataDirectory, "build"],
+            arguments: ["-workspace", workspace, "-scheme", scheme, "build"] + slot.xcodebuildArguments,
             workingDirectory: slot.sourceDirectory, environment: childEnvironment
         )
         let phase = try await HostCompilationAdmission().withLease(environment: coordinatorEnvironment) { compile in
@@ -158,10 +240,19 @@ registries, before `host:test`. Never acquire them while holding `host:test`.
 
 ## Verify the shared mechanism
 
-Run `make test-xcode-slot` to exercise the mirror and four real macOS Xcode
+Run `make test-xcode-slot` to exercise the mirror and cache with real macOS Xcode
 builds. This dedicated route runs outside the shared `host:test` wrapper
 because each build inside the test acquires per-phase `host:compile` admission.
 The fixture switches to a second source tree with identical inputs, makes a
 same-size edit with the original source timestamp, then switches back. It
 checks that the identical build skips Swift compilation and executes each
 built product to verify which source it contains.
+
+A second fixture uses a fresh cache and two independent slots. Swift sources
+in the mirror import a local C package under DerivedData so both root mappings
+matter. It checks for actual cache misses and replays, an unchanged incremental
+build, an edit and a return to the cached version. It runs each product.
+To inspect reuse in your adapter, temporarily append
+`COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS=YES` and compare the raw logs of
+two slots building identical inputs. Measure elapsed time including mirror sync.
+The cache hit rate counts only the cacheable tasks Xcode scheduled.
