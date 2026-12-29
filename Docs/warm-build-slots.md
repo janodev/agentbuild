@@ -8,6 +8,21 @@ tags: [adapters, xcode, apfs, agentlease, caching]
 
 # Reusing a warm build directory across worktrees
 
+## Choose what to share
+
+| What the adapter needs | Use | What stays separate |
+| --- | --- | --- |
+| Fewer copies of build products and incremental builds across checkouts | One `WarmBuildSlot` | Each agent edits its own worktree. Builds take turns in the slot. |
+| One build to overlap another slot's tests | [Two slots with one compilation cache](#share-compilation-results-across-slots) | Each slot owns its source mirror and DerivedData until its products are released. |
+| Builds to run in the original worktrees | [`XcodeCompilationCache`](#keep-worktree-specific-deriveddata) | Each worktree keeps its own DerivedData, products and incremental build record. |
+
+Use the adapter's host admission in all three cases. A shared compilation
+cache saves compiler work. The default `host:compile` lease limits competing
+builds on the same account. Never let independent builds write to the same
+DerivedData directory concurrently.
+
+## Prepare a warm slot
+
 Use `WarmBuildSlot` in a private adapter when several worktrees
 can build at the same source path. Each key gets a `src/` mirror and a sibling
 `DerivedData/`. The next invocation syncs its selected worktree into that same
@@ -27,6 +42,9 @@ worktree root must belong to the effective user and forbid group and other write
 a key derived from the canonical Git common directory and the adapter's cache
 compatibility inputs, such as its schema, toolchain, configuration and SDK.
 Linked worktrees can then share a key across revisions and uncommitted edits.
+Use `git rev-parse --path-format=absolute --git-common-dir` to identify the
+shared repository. Keep branch names, checkout paths and commit IDs out of
+the shared key. Record them separately as evidence of what was built.
 Include a slot number if your adapter offers multiple independent slots. Each
 additional slot has its own DerivedData and can overlap another slot's test
 runtime. Compilation still takes the account-wide `host:compile` lease.
@@ -37,7 +55,8 @@ exclusive lease resource. Creation and synchronization happen in `withPreparedSl
 
 An unchanged build in a warm slot can skip compilation and linking. When Xcode
 does schedule a compilation, it can also reuse results from a content-addressable
-store (CAS). This helps when another slot already compiled the same inputs or
+store (CAS). The store identifies files by their contents. Xcode decides
+whether the compiler inputs match. This helps when another slot already compiled the same inputs or
 when a worktree switches back to an earlier version of a file. A cache hit can
 still leave work such as linking, copying resources and running scripts.
 
@@ -104,18 +123,34 @@ let arguments = ["-derivedDataPath", derivedData] + buildArguments + settings
 try await cache.withPreparedCache(environment: environment) { store, cacheLocks in
     try await HostCompilationAdmission().withLease(environment: environment) { host in
         try store.revalidate()
-        try await runCompiler(arguments, cacheLocks + host.inheritedDescriptors())
+        try await runCompiler(arguments, checkoutLocks + cacheLocks + host.inheritedDescriptors())
     }
 }
 ```
 
-Here `runCompiler` represents the adapter's supervised launch, which must
-also retain its checkout locks. Pass the settings once at command scope so
+Here `runCompiler` represents the adapter's supervised launch and
+`checkoutLocks` holds its existing checkout and DerivedData lease descriptors.
+Pass the settings once at command scope so
 package targets see them. The helper maps nested roots in order of specificity.
 Use canonical absolute paths without the ambiguous characters listed above
 for all three directories. The execution scope creates a private store under
 a shared lease, reusing one if present. For maintenance, resolve
 `cache.resourceName()` and take it exclusively in the host registry.
+
+For a checkout at `/work/A` with DerivedData inside it, inspect the
+[generated arguments](../Sources/AgentBuildCore/XcodeCompilationCache.swift).
+`SWIFT_OTHER_PREFIX_MAPPINGS` and `CLANG_OTHER_PREFIX_MAPPINGS` should both
+contain the following value as part of a single literal argument.
+
+```text
+$(inherited) "/work/A/DerivedData=/^dd" "/work/A=/^wt"
+```
+
+In worktree B the left sides change. The prefixes on the right and the
+`COMPILATION_CACHE_CAS_PATH` value must match A. Mapping only the project
+directory misses compiler inputs under other parts of the checkout or
+DerivedData. Check fixtures that locate resources relative to Swift's
+`#filePath`. A mapped path may have no corresponding file on disk.
 
 ## Adapter example
 
@@ -252,7 +287,33 @@ A second fixture uses a fresh cache and two independent slots. Swift sources
 in the mirror import a local C package under DerivedData so both root mappings
 matter. It checks for actual cache misses and replays, an unchanged incremental
 build, an edit and a return to the cached version. It runs each product.
-To inspect reuse in your adapter, temporarily append
-`COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS=YES` and compare the raw logs of
-two slots building identical inputs. Measure elapsed time including mirror sync.
-The cache hit rate counts only the cacheable tasks Xcode scheduled.
+See the [Xcode tests](../Tests/AgentBuildCoreTests/WarmBuildSlotXcodeTests.swift)
+for the exact Swift and Clang diagnostics.
+
+## Verify an adapter across worktrees
+
+Start with two disposable worktrees at the same commit, a fresh shared store
+and separate empty DerivedData directories. Use two distinct slot keys if
+testing slots. Keep the toolchain, SDK, target, configuration and generated
+inputs identical. Temporarily append
+[`COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS=YES`](https://developer.apple.com/documentation/xcode/build-settings-reference#Compilation-Caching-Diagnostic-Info)
+to both commands. Compare the raw build logs and verify the resulting products.
+
+| Build | What to check |
+| --- | --- |
+| A | Cache misses populate the store. Record elapsed time. |
+| B, first build | Look for Swift `Replay cache hit` and Clang `replayed cache hit: llvmcas://` on matching tasks. Check the app target as well as dependencies. |
+| B, unchanged | Xcode can skip `SwiftCompile` and `CompileC` entirely. Zero scheduled compilations is an incremental success. |
+| B, edit then revert | Verify the product reflects each change. Time the first edit and check for replay when returning to the earlier inputs. |
+
+If B misses, compare the effective arguments, generated files and paths outside
+the two mapped roots. A generated revision string can change the compiler input.
+Even 100% of cacheable tasks can leave linking, signing and scripts to run.
+Compare end-to-end times including mirror sync and the first edit.
+
+Check that B still builds incrementally when A's inputs are unavailable.
+Replayed Swift `.d` files can refer to A. If that happens with explicit
+modules, evaluate [Swift Build's dependency scanner](https://github.com/swiftlang/swift-build/blob/cf88f0e5e6157e875ca2f212a8bfaf60e4fbc449/Sources/SWBCore/SpecImplementations/Tools/SwiftCompiler.swift#L1163-L1175)
+using `SWIFT_DEPENDENCY_REGISTRATION_MODE=dependency-scanner` in the adapter.
+The helper leaves this setting to the adapter. Use a new cache key when
+changing the compiler's output format so incompatible entries cannot replay.

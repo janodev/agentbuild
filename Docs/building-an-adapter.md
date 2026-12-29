@@ -29,19 +29,22 @@ compilation results across compatible slots, supply the same
 `xcodebuildArguments`. Adapters keeping per-worktree DerivedData can instead
 use [XcodeCompilationCache directly](warm-build-slots.md#keep-worktree-specific-deriveddata).
 
-To make this option discoverable in the consuming repository, its root or
-adapter-package `AGENTS.md` can include this line:
+To help agents in the consuming repository, its root or adapter-package
+`AGENTS.md` can include this guidance.
 
-> When changing Xcode build caching, consider `AgentBuildCore.WarmBuildSlot`
-> for sharing DerivedData across compatible worktrees. Check the adapter's
-> AgentBuild revision in `Package.resolved` before using the API.
-> [Warm build slot example](https://github.com/janodev/agentbuild/blob/main/Docs/warm-build-slots.md)
+> Read `Docs/warm-build-slots.md` at the AgentBuild revision in the adapter's
+> `Package.resolved`. With SwiftPM's default build directory the file is at
+> `.build/checkouts/agentbuild/Docs/warm-build-slots.md` inside the adapter.
+> Consider `WarmBuildSlot` to reuse DerivedData and `XcodeCompilationCache`
+> to share compilation results while keeping separate DerivedData.
+> Verify a fresh worktree, an unchanged build and the first edit.
 
 # Create the Swift package
 
-Use Swift tools 6.4, Swift 6 language mode, and macOS 27 or later. Depend on
-`AgentBuildCore` and `AgentBuildCLISupport` using a reviewed full Git revision,
-not a floating branch. Resolve and commit the adapter's own `Package.resolved`.
+Use Swift tools 6.4, Swift 6 language mode, and macOS 27 or later. The example
+pins a reviewed full Git revision for `AgentBuildCore` and `AgentBuildCLISupport`.
+If the adapter tracks `main`, review the resolved revision on each dependency
+update. In either case commit the adapter's own `Package.resolved`.
 The public package's release and your adapter's release are independent.
 
 The final directory component of the adapter package must differ from the
