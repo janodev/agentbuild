@@ -13,7 +13,7 @@ tags: [adapters, xcode, apfs, agentlease, caching]
 | What the adapter needs | Use | What stays separate |
 | --- | --- | --- |
 | Fewer copies of build products and incremental builds across checkouts | One `WarmBuildSlot` | Each agent edits its own worktree. Builds take turns in the slot. |
-| One build to overlap another slot's tests | [Two slots with one compilation cache](#share-compilation-results-across-slots) | Each slot owns its source mirror and DerivedData until its products are released. |
+| One build to overlap another slot's tests | [A `WarmBuildSlotPool` with a shared compilation cache](#share-compilation-results-across-slots) | Each slot owns its source mirror and DerivedData until its products are released. |
 | Builds to run in the original worktrees | [`XcodeCompilationCache`](#keep-worktree-specific-deriveddata) | Each worktree keeps its own DerivedData, products and incremental build record. |
 
 Use the adapter's host admission in all three cases. A shared compilation
@@ -60,10 +60,9 @@ whether the compiler inputs match. This helps when another slot already compiled
 when a worktree switches back to an earlier version of a file. A cache hit can
 still leave work such as linking, copying resources and running scripts.
 
-For example, an adapter can route many worktrees through two slots. Give each
-slot a distinct key, and give both the same `compilationCacheKey` in the same
-pool. Keep the compatibility inputs in both keys. The adapter chooses which
-slot to use for each invocation.
+For example, an adapter can route many worktrees through two compatible slots.
+Give each slot a distinct key and both slots the same `compilationCacheKey` in
+the same directory. Keep the compatibility inputs in both keys.
 
 ```swift
 let slots = try (0..<2).map { number in
@@ -73,7 +72,34 @@ let slots = try (0..<2).map { number in
         compilationCacheKey: compatibilityKey
     )
 }
+let slotPool = try WarmBuildSlotPool(slots: slots)
+
+try await slotPool.withPreparedSlot(
+    worktree: worktree, environment: environment, waitSeconds: 60, including: includeInput
+) { slot in
+    try await buildAndTest(in: slot)
+}
 ```
+
+The pool requires at least one slot and rejects duplicate lease resources.
+It tries the slots in order without waiting and prepares the first free one.
+If the first slot is running tests, a build can use the second. When all slots
+are busy, the caller joins the normal AgentLease queue for one randomly chosen
+slot. This distributes callers across queues. Another slot may free up sooner.
+The probes and queued wait share one `waitSeconds` budget. Zero allows only
+the probes. Omitting the limit allows an unbounded wait.
+
+Only a timeout on the slot's own lease during acquisition advances the search.
+Cache and registry errors, cancellation, and errors from the adapter's input
+filter or operation propagate to the caller. The operation runs at most once.
+The adapter supplies `includeInput` to select files and `buildAndTest` to run
+both phases inside the lease. See the [adapter example](#adapter-example) for
+how to pass the lease descriptors to the build.
+
+The pool can tell that a slot is busy, but it cannot tell why. It sees only
+work holding the lease. A Mac app opened by hand after the operation ends
+doesn't hold the lease, so the next build in that slot can replace the app.
+Export a copy before returning if someone needs to keep using it.
 
 Each slot keeps its own `src/` and `DerivedData/`. Both use one private
 `cas-<digest>.noindex/` directory directly under the pool. The cache key is
@@ -81,8 +107,9 @@ hashed independently of the slot key. Keep separate caches for incompatible
 inputs or different trust boundaries. Omit `compilationCacheKey` or pass
 `nil` to leave Xcode's cache settings unchanged.
 
-Use the plan's `xcodebuildArguments` for preview and the prepared slot's identical
-arguments for execution. Append them once as literal arguments. They include
+For a preview, show each candidate's `xcodebuildArguments`. The pool can only
+choose a slot at execution time. Append the prepared slot's arguments once
+as literal arguments. They include
 `-derivedDataPath` and, when enabled, the shared cache path, compilation caching
 and Swift and Clang prefix mapping. Each compiler sees the actual source mirror
 as `/^wt` and the whole DerivedData root as `/^dd`. This covers paths such as
@@ -169,7 +196,7 @@ import AgentBuildCore
 import Foundation
 
 func buildInSlot(
-    worktree: String, location: WarmBuildSlot, inputFiles: [String], inputDirectories: [String],
+    worktree: String, slotPool: WarmBuildSlotPool, inputFiles: [String], inputDirectories: [String],
     workspace: String, scheme: String, xcodebuild: String, adapterExecutable: String,
     coordinatorEnvironment: [String: String], childEnvironment: [String: String], sessionLogs: String, retainedLocks: [Int32],
     consume: @Sendable (CapturedNativePhase, PreparedBuildSlot) async throws -> Void
@@ -185,7 +212,7 @@ func buildInSlot(
     }
     let paths = selected
     let directoryPrefixes = inputDirectories.map { Array(($0 + "/").utf8) }
-    try await location.withPreparedSlot(
+    try await slotPool.withPreparedSlot(
         worktree: worktree, environment: coordinatorEnvironment,
         including: { path in
             paths.contains(Data(path.utf8)) || directoryPrefixes.contains { path.utf8.starts(with: $0) }
@@ -221,10 +248,9 @@ and `host:test` (`.performance`). The slot lease and directory
 descriptor are borrowed through the end of the operation. Pass the slot lease
 descriptors alongside each phase's host lease descriptors to supervised
 children and await retirement. Use the same account registry for every
-participant accessing a pool. Let `withPreparedSlot` acquire the slot resource
-once, before host admission. Cleanup must take that same resource exclusively
-before removing the slot. Two callers selecting the same slot wait for
-exclusive ownership, subject to `waitSeconds`.
+participant accessing a pool. Let `withPreparedSlot` acquire the slot before
+host admission. Cleanup must take that same resource exclusively before
+removing the slot.
 
 There is no priority inheritance. A high request for an occupied slot waits
 through the normal owner's entire turn in the host queue, its work and slot

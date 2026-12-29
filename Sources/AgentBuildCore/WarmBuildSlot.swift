@@ -23,6 +23,8 @@ public enum BuildSlotSymlinkPolicy: Sendable {
 
 public enum BuildSlotError: Error, Equatable, Sendable {
     case emptyKey
+    case emptyPool
+    case duplicateSlot(String)
     case invalidXcodeCachePath(String)
     case overlappingDirectories
     case unsupportedEntry(String)
@@ -86,6 +88,15 @@ public struct WarmBuildSlot: Sendable {
         including: @Sendable (String) throws -> Bool,
         operation: @Sendable (PreparedBuildSlot) async throws -> Result
     ) async throws -> Result {
+        let acquired = try await acquire(worktree: worktree, environment: environment) { waitSeconds }
+        return try await acquired.withPreparedSlot(symlinkPolicy: symlinkPolicy, including: including, operation: operation)
+    }
+
+    func acquire(
+        worktree: String,
+        environment: [String: String],
+        waitSeconds: () throws -> Double?
+    ) async throws -> Acquisition {
         try pool.revalidate()
         let origin = try RetainedArtifactDirectory(path: worktree)
         guard !pool.containsDirectory(origin.fingerprint), !origin.containsDirectory(pool.fingerprint) else {
@@ -95,12 +106,38 @@ public struct WarmBuildSlot: Sendable {
         let runID = UUID().uuidString
         let resources = try ResourceSet(exclusive: [resource], shared: compilationCache.map { [$0.resource] } ?? [])
         let ownership = try await LeaseSet.acquire(resources, paths: registry,
-                                                   waitSeconds: waitSeconds, environment: environment) { lease in
+                                                   waitSeconds: waitSeconds(), environment: environment) { lease in
             LockMetadata(resourceName: lease.resource.value, leaseMode: lease.mode, runID: runID,
                          coordinatorPID: getpid(), childPID: nil, mode: .run, state: .acquired,
                          label: lease.mode == .shared ? "Use Xcode compilation cache" : "Prepare and use build slot",
                          bead: nil, acquiredAt: RunRecord.timestamp())
         }
+        return Acquisition(plan: self, origin: origin, ownership: ownership)
+    }
+
+    /// Once the lease is acquired, it can be consumed by exactly one preparation.
+    struct Acquisition: ~Copyable, Sendable {
+        fileprivate let plan: WarmBuildSlot
+        fileprivate let origin: RetainedArtifactDirectory
+        fileprivate let ownership: LeaseSet
+
+        consuming func withPreparedSlot<Result: Sendable>(
+            symlinkPolicy: BuildSlotSymlinkPolicy,
+            including: @Sendable (String) throws -> Bool,
+            operation: @Sendable (PreparedBuildSlot) async throws -> Result
+        ) async throws -> Result {
+            try await plan.prepare(origin: origin, ownership: ownership, symlinkPolicy: symlinkPolicy,
+                                   including: including, operation: operation)
+        }
+    }
+
+    private func prepare<Result: Sendable>(
+        origin: RetainedArtifactDirectory,
+        ownership: LeaseSet,
+        symlinkPolicy: BuildSlotSymlinkPolicy,
+        including: @Sendable (String) throws -> Bool,
+        operation: @Sendable (PreparedBuildSlot) async throws -> Result
+    ) async throws -> Result {
         defer { ownership.release() }
         try Task.checkCancellation()
         let cache = try compilationCache?.plan.prepare(in: pool)
@@ -111,7 +148,7 @@ public struct WarmBuildSlot: Sendable {
         }
         let source = try Self.childDirectory("src", parent: slot)
         let derived = try Self.childDirectory("DerivedData", parent: slot)
-        var mirror = BuildSlotMirror(device: source.fingerprint.device, worktree: worktree, symlinkPolicy: symlinkPolicy)
+        var mirror = BuildSlotMirror(device: source.fingerprint.device, worktree: origin.path, symlinkPolicy: symlinkPolicy)
         let cwd = try source.withDirectory { target in
             try origin.withDirectory { input in
                 try mirror.sync(from: input, to: target, prefix: "", including: including)
