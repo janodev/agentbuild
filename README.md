@@ -1,35 +1,36 @@
 # AgentBuild
 
-AgentBuild is a macOS Swift CLI and library for coordinating builds and tests when multiple coding
-agents share one Mac.
+**Several coding agents building on one Mac, without slowing each other down.**
 
-When running multiple agents on a single computer:
+<img src="Docs/hero.png" width="800" alt="Four robots at their desks, each connected to the same computer. One is compiling and three wait for their turn, while two phones run tests.">
 
-- CPU contention from multiple compilers degrades overall performance.
-- Each compilation uses multiple GB of intermediate products.
-- Non-shareable resources interfere with each other (UI automation, same simulator, computer use, etc.).
-- High memory and disk use.
+When each agent compiles its own copy of a project, they compete for the CPU and
+fill the disk with build products. AgentBuild makes them take turns, and lets
+each one reuse what the others already built.
 
-How AgentBuild helps:
+- **One build at a time.** Each build can use every core, while other agents run
+  their tests.
+- **One folder for all the worktrees.** A new worktree continues from the last
+  build instead of compiling everything, and there is one copy of the build
+  products.
+- **Any language.** Put `agentbuild run` before any build command. For Xcode
+  projects it can also share Apple's compilation cache.
 
-- Compiler serialization to prevent overhead.
-- Multiple worktree compilation to a single folder.
-- Reserve resources for exclusive use.
-- Reclaims disk usage.
-- Technology agnostic. Compiles projects in any language (Swift, Unreal, Rust, etc.)
-- iOS simulators use less memory by launching without background services (via SimSlim).
+```sh
+agentbuild run --resource host:compile -- /usr/bin/swift build
+```
 
-## Companion tools
+To share folders and caches, you write a small driver for your project, called
+an [adapter](#building-a-project-adapter).
 
-- **AgentBuild** (this repo): coordinates builds and tests, shares warm build slots across worktrees, and records native logs and results.
-- [AgentLease](https://github.com/janodev/agentlease): coordinates shared resources with kernel locks (`host:compile`, caches, artifacts).
-- [SimLease](https://github.com/janodev/simlease): leases reusable iOS simulators for faster runs (with optional disposable create/destroy for clean state) and queues macOS UI automation.
-- [SimSlim](https://github.com/janodev/simslim): disables unneeded Simulator background services to reduce memory use.
-- [AgentBuild Viewer](https://github.com/janodev/AgentBuildViewer): shows which tasks are executing and which ones wait for them, in a window and the menu bar.
-- **git-seed-worktree** creates a new Git worktree that can share tracked file data with an existing checkout on APFS. [Installation instructions](https://github.com/janodev/git-seed-worktree#use)
+[How it works](#how-it-works) · [Install](#requirements-and-install) · [Quick start](#quick-start) · [Companion tools](#companion-tools) · [Documentation](#documentation)
 
-AgentLease, SimLease, and SimSlim work independently. Project adapters built on
-AgentBuild combine them when needed.
+## How it works
+
+[<img src="Docs/how-it-works.png" alt="Five steps from left to right: one worktree per agent, one command, one build at a time, reuse what is already built, and one simulator per test run.">](Docs/how-it-works.pdf)
+
+This is an iOS project with three agents: A is building, B is waiting, and C is
+testing. The [full diagram](Docs/how-it-works.pdf) (PDF) explains each step.
 
 ## How multiple worktrees compile in a single folder
 
@@ -259,6 +260,18 @@ and `AgentBuildCLISupport`:
 
 See [Docs/building-an-adapter.md](Docs/building-an-adapter.md) for a minimal
 package and checklist.
+
+## Companion tools
+
+- **AgentBuild** (this repo): coordinates builds and tests, shares warm build slots across worktrees, and records native logs and results.
+- [AgentLease](https://github.com/janodev/agentlease): coordinates shared resources with kernel locks (`host:compile`, caches, artifacts).
+- [SimLease](https://github.com/janodev/simlease): leases reusable iOS simulators for faster runs (with optional disposable create/destroy for clean state) and queues macOS UI automation.
+- [SimSlim](https://github.com/janodev/simslim): disables unneeded Simulator background services to reduce memory use.
+- [AgentBuild Viewer](https://github.com/janodev/AgentBuildViewer): shows which tasks are executing and which ones wait for them, in a window and the menu bar.
+- **git-seed-worktree** creates a new Git worktree that can share tracked file data with an existing checkout on APFS. [Installation instructions](https://github.com/janodev/git-seed-worktree#use)
+
+AgentLease, SimLease, and SimSlim work independently. Project adapters built on
+AgentBuild combine them when needed.
 
 ## Development
 
